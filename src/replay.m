@@ -64,6 +64,12 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    rows of phi_hat; a scalar still applies to all of them.
 %                    Each column is resampled by its own factor and the
 %                    shorter ones are zero-padded to the longest.
+%   - Dec.  1, 2026: The delay drift is reinserted relative to one reference
+%                    for the whole array, the largest phi_hat among all the
+%                    hydrophones in the file at the starting sample.  The
+%                    reference used to be each hydrophone's own value, which
+%                    shifted each by a different delay and lost the phase
+%                    between hydrophones.
 %
 
 %% Simple checks
@@ -92,13 +98,18 @@ end
 
 %% Room for the delay drift
 % phi_hat accumulates over the whole record, so the drift is taken relative
-% to the starting sample: the output starts aligned with the input wherever
-% in the channel it starts.  A negative drift delays the signal, so the
-% output gets enough extra samples to hold the largest delay in the window.
+% to the starting sample.  The reference is one value for the whole array,
+% that of the hydrophone that leads at the starting sample, taken over every
+% hydrophone in the file: a constant in phi_hat is a time shift, so one
+% reference per hydrophone would shift each by a different delay and change
+% the phase between them.  The leading hydrophone starts aligned with the
+% input, wherever in the channel the replay starts, and the others follow by
+% their own delays.  A negative drift delays the signal, so the output gets
+% enough extra samples to hold the largest delay in the window.
 buffer = 0;
 if isfield(channel, 'phi_hat')
-    phi_window = channel.phi_hat(array_index, start:start+T+L-1);
-    phi_window = phi_window - phi_window(:, 1);
+    phi_ref = max(channel.phi_hat(:, start));
+    phi_window = channel.phi_hat(array_index, start:start+T+L-1) - phi_ref;
     buffer = max(0, ceil(-min(phi_window, [], 'all') / (2 * pi * fc) * fs_delay));
 end
 
@@ -122,8 +133,7 @@ for m = 1:M
     end
 
     if isfield(channel, 'phi_hat')
-        phi_m = channel.phi_hat(array_index(m), :);
-        phi_m = phi_m - phi_m(start);
+        phi_m = channel.phi_hat(array_index(m), :) - phi_ref;
         phase = exp(1j * phi_m(start:start+N-1)).';
         output(1:N, m) = conv_out .* phase;
         % Insert the drift. Past the end of phi_hat, hold its last value.

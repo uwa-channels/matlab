@@ -36,6 +36,7 @@ classdef testReplay < matlab.unittest.TestCase
     %                    band, and checks that a unit-power probe over the
     %                    full channel length gives output powers summing to
     %                    M, for N_s = 1 and N_s = 2.
+    %   - Dec.  1, 2026: Added testDelayAndPhaseBetweenHydrophones.
 
     properties (Constant)
         c = 1500;
@@ -582,6 +583,48 @@ classdef testReplay < matlab.unittest.TestCase
             channel = rmfield(channel, 'theta_hat');
             testCase.verifyEqual(numel(replay(x, fs, 1, channel, 1001)), ...
                 (T + L) * up, 'no tracking: output length');
+        end
+
+        function testDelayAndPhaseBetweenHydrophones(testCase)
+            % replay must keep the delay and the phase between hydrophones,
+            % at any start.
+            %
+            % A constant in phi_hat is a time shift of the output by
+            % constant/(2*pi*fc).  The two hydrophones here share one tap
+            % and one drift, but the phi_hat of the second is larger by
+            % 2*pi*fc*tau, so its output leads the first by tau, 1 ms and
+            % 1 rad of the carrier.  replay takes the drift relative to the
+            % starting sample; with one reference per hydrophone it removed
+            % the constant, and with it the delay and the phase between the
+            % two.  The reference is taken over every hydrophone in the
+            % file, so the first hydrophone replayed alone lags the second
+            % in the same way.  The drift lowers the tone to fc*(1 - rate),
+            % which is the frequency that sets the phase.
+
+            fs = 96e3; fc = 13e3; fs_delay = 8e3; rate = 2e-3;
+            tau = 1e-3 + 1 / (2 * pi * fc);
+            phase = angle(exp(2j * pi * fc * (1 - rate) * tau));
+            channel = drift_channel(fc, fs_delay, 400, 64, rate);
+            channel.h_hat = repmat(channel.h_hat, 1, 2);
+            channel.phi_hat = [channel.phi_hat; channel.phi_hat + 2 * pi * fc * tau];
+            x = cos(2 * pi * fc * (0:0.1*fs-1).' / fs);
+
+            for start = [1, 15 * fs_delay + 1]
+                both = hilbert(replay(x, fs, 1:2, channel, start));
+                alone = hilbert(replay(x, fs, 1, channel, start));
+                n = min(size(both, 1), size(alone, 1));
+                [r, lags] = xcorr(abs(both(:, 1)), abs(both(:, 2)));
+                [~, k] = max(r);
+                testCase.verifyEqual(lags(k), tau * fs, 'AbsTol', 2, ...
+                    sprintf(['Start %d: the delay between the two ', ...
+                    'hydrophones is lost.'], start));
+                testCase.verifyEqual(angle(both(:, 1)' * both(:, 2)), phase, ...
+                    'AbsTol', 0.02, sprintf(['Start %d: the phase between ', ...
+                    'the two hydrophones is lost.'], start));
+                testCase.verifyEqual(angle(alone(1:n)' * both(1:n, 2)), phase, ...
+                    'AbsTol', 0.02, sprintf(['Start %d: a hydrophone ', ...
+                    'replayed alone is shifted against the array.'], start));
+            end
         end
 
         function testVectorFResamp(testCase)
