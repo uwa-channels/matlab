@@ -36,7 +36,9 @@ classdef testReplay < matlab.unittest.TestCase
     %                    band, and checks that a unit-power probe over the
     %                    full channel length gives output powers summing to
     %                    M, for N_s = 1 and N_s = 2.
-    %   - Dec.  1, 2026: Added testDelayAndPhaseBetweenHydrophones.
+    %   - Dec.  2, 2026: Added testDelayAndPhaseBetweenHydrophones and
+    %                    testStartEqualsLeadingZeros; testOutputLength
+    %                    counts the delay from the start of the output.
 
     properties (Constant)
         c = 1500;
@@ -550,38 +552,41 @@ classdef testReplay < matlab.unittest.TestCase
 
         function testOutputLength(testCase)
             % The output is T + L samples at fs_delay, T the input length at
-            % fs_delay and L the number of taps, plus, with phi_hat, room for
-            % the largest delay the drift reaches in the replay window,
-            % measured from the starting sample.  The Python package returns
-            % the same length.
+            % fs_delay and L the number of taps, plus, with phi_hat, the
+            % whole samples of delay the drift reaches in the output window,
+            % counted from the start of that window.  The Python package
+            % returns the same length.
             %
-            % With a delay growing at a constant rate r, the drift after k
-            % samples is r*k samples, so the room needed is ceil(r*(T+L-1));
-            % a shrinking delay needs none, and so do theta_hat and no
-            % tracking.
+            % The window starts a whole number of samples from the start of
+            % the replay, at or just before the arrival.  With a delay
+            % growing at a constant rate r, the arrival is r*(start-1) = 2.5
+            % samples late here, so the window starts 2 samples late, and
+            % the delay at its end is r*(start+T+L) samples, 2 of which the
+            % window has already taken.  A shrinking delay needs no room,
+            % and neither do theta_hat and no tracking.
 
-            fs = 96e3; fc = 13e3; fs_delay = 8e3; L = 64;
+            fs = 96e3; fc = 13e3; fs_delay = 8e3; L = 64; n0 = 1251;
             x = randn(0.5 * fs, 1);
             T = ceil(numel(x) * fs_delay / fs);
             up = fs / fs_delay;
             rate = 2e-3;
 
             channel = drift_channel(fc, fs_delay, 400, L, rate);
-            testCase.verifyEqual(numel(replay(x, fs, 1, channel, 1001)), ...
-                (T + L + ceil(rate * (T + L - 1))) * up, ...
+            testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
+                (T + L + floor(rate * (n0 + T + L) - 2)) * up, ...
                 'phi_hat, growing delay: output length');
 
             channel = drift_channel(fc, fs_delay, 400, L, -rate);
-            testCase.verifyEqual(numel(replay(x, fs, 1, channel, 1001)), ...
+            testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
                 (T + L) * up, 'phi_hat, shrinking delay: output length');
 
             channel.theta_hat = channel.phi_hat;
             channel = rmfield(channel, 'phi_hat');
-            testCase.verifyEqual(numel(replay(x, fs, 1, channel, 1001)), ...
+            testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
                 (T + L) * up, 'theta_hat: output length');
 
             channel = rmfield(channel, 'theta_hat');
-            testCase.verifyEqual(numel(replay(x, fs, 1, channel, 1001)), ...
+            testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
                 (T + L) * up, 'no tracking: output length');
         end
 
@@ -609,21 +614,61 @@ classdef testReplay < matlab.unittest.TestCase
             channel.phi_hat = [channel.phi_hat; channel.phi_hat + 2 * pi * fc * tau];
             x = cos(2 * pi * fc * (0:0.1*fs-1).' / fs);
 
-            for start = [1, 15 * fs_delay + 1]
-                both = hilbert(replay(x, fs, 1:2, channel, start));
-                alone = hilbert(replay(x, fs, 1, channel, start));
+            for n0 = [1, 15 * fs_delay + 1]
+                both = hilbert(replay(x, fs, 1:2, channel, n0));
+                alone = hilbert(replay(x, fs, 1, channel, n0));
                 n = min(size(both, 1), size(alone, 1));
                 [r, lags] = xcorr(abs(both(:, 1)), abs(both(:, 2)));
                 [~, k] = max(r);
                 testCase.verifyEqual(lags(k), tau * fs, 'AbsTol', 2, ...
                     sprintf(['Start %d: the delay between the two ', ...
-                    'hydrophones is lost.'], start));
+                    'hydrophones is lost.'], n0));
                 testCase.verifyEqual(angle(both(:, 1)' * both(:, 2)), phase, ...
                     'AbsTol', 0.02, sprintf(['Start %d: the phase between ', ...
-                    'the two hydrophones is lost.'], start));
+                    'the two hydrophones is lost.'], n0));
                 testCase.verifyEqual(angle(alone(1:n)' * both(1:n, 2)), phase, ...
                     'AbsTol', 0.02, sprintf(['Start %d: a hydrophone ', ...
-                    'replayed alone is shifted against the array.'], start));
+                    'replayed alone is shifted against the array.'], n0));
+            end
+        end
+
+        function testStartEqualsLeadingZeros(testCase)
+            % A replay from sample `start` must equal a replay from sample 1
+            % of the same input preceded by zeros, on every hydrophone, once
+            % both hydrophones are moved by the same whole number of
+            % samples.
+            %
+            % phi_hat is reinserted as it is, and only the output window
+            % moves.  The delay of the first hydrophone here shrinks by 4 ms
+            % per second, so 15 s in it leads the second, which does not
+            % drift, by 60 ms, and by 0.24 ms less at the time it arrives
+            % than at the time the replay starts.  A drift taken relative to
+            % its value at the starting sample put the second hydrophone
+            % that 0.24 ms off.  fs is not a multiple of fs_delay, so the
+            % window, which starts a whole number of samples of fs_delay
+            % from the input, also has to land on the sampling grid of the
+            % input.  The input has silence at both ends so that neither
+            % replay cuts the ringing of the resampler.
+
+            fs = 44.1e3; fc = 13e3; fs_delay = 8e3;
+            channel = drift_channel(fc, fs_delay, 400, 64, -4e-3);
+            channel.h_hat = repmat(channel.h_hat, 1, 2);
+            channel.phi_hat = [channel.phi_hat; zeros(size(channel.phi_hat))];
+            n0 = 15 * fs_delay + 1;
+            quiet = zeros(0.01 * fs, 1);
+            x = [quiet; randn(0.1 * fs, 1); quiet];
+
+            late = replay(x, fs, 1:2, channel, n0);
+            whole = replay([zeros((n0 - 1) * fs / fs_delay, 1); x], ...
+                fs, 1:2, channel, 1);
+            whole = [whole; zeros(size(late))];
+            [r, lags] = xcorr(whole(:, 1), late(:, 1));
+            [~, k] = max(r);
+            for m = 1:2
+                same = whole(lags(k) + (1:size(late, 1)), m);
+                testCase.verifyLessThan(norm(late(:, m) - same) / norm(same), ...
+                    1e-6, sprintf(['Hydrophone %d: a replay from a late ', ...
+                    'start differs from one with zeros in front.'], m));
             end
         end
 

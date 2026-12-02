@@ -64,12 +64,14 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    rows of phi_hat; a scalar still applies to all of them.
 %                    Each column is resampled by its own factor and the
 %                    shorter ones are zero-padded to the longest.
-%   - Dec.  1, 2026: The delay drift is reinserted relative to one reference
-%                    for the whole array, the largest phi_hat among all the
-%                    hydrophones in the file at the starting sample.  The
-%                    reference used to be each hydrophone's own value, which
-%                    shifted each by a different delay and lost the phase
-%                    between hydrophones.
+%   - Dec.  2, 2026: phi_hat is reinserted as it is, and the output is a
+%                    window on the result that starts a whole number of
+%                    samples from `start`, where the hydrophone that leads
+%                    arrives.  A replay from `start` now equals a replay
+%                    from sample 1 of the input preceded by zeros.  The
+%                    drift used to be taken relative to each hydrophone's
+%                    own value at `start`, which shifted each by a different
+%                    delay and lost the delay and phase between hydrophones.
 %
 
 %% Simple checks
@@ -97,20 +99,30 @@ else
 end
 
 %% Room for the delay drift
-% phi_hat accumulates over the whole record, so the drift is taken relative
-% to the starting sample.  The reference is one value for the whole array,
-% that of the hydrophone that leads at the starting sample, taken over every
-% hydrophone in the file: a constant in phi_hat is a time shift, so one
-% reference per hydrophone would shift each by a different delay and change
-% the phase between them.  The leading hydrophone starts aligned with the
-% input, wherever in the channel the replay starts, and the others follow by
-% their own delays.  A negative drift delays the signal, so the output gets
-% enough extra samples to hold the largest delay in the window.
+% phi_hat is reinserted as it is, so a replay from sample `start` gives what
+% a replay from sample 1 gives when the input is preceded by zeros.  phi_hat
+% accumulates over the whole record, and late in it the drift advances or
+% delays the signal by up to hundreds of samples, so the output is a window
+% on that result.  It starts `lead` samples before `start` (after it, when
+% lead is negative), where the hydrophone that leads arrives, among all the
+% hydrophones in the file, and it has enough extra samples to hold the
+% largest delay.  lead is a whole number, the same for every hydrophone.
+lead = 0;
 buffer = 0;
 if isfield(channel, 'phi_hat')
-    phi_ref = max(channel.phi_hat(:, start));
-    phi_window = channel.phi_hat(array_index, start:start+T+L-1) - phi_ref;
-    buffer = max(0, ceil(-min(phi_window, [], 'all') / (2 * pi * fc) * fs_delay));
+    to_samples = fs_delay / (2 * pi * fc);
+    N_phi = size(channel.phi_hat, 2);
+    % The drift that counts is the one at the time the signal arrives, lead
+    % samples before start, so lead is raised until it covers that drift.
+    arrival = @(n) max(channel.phi_hat(:, min(max(start - n, 1), N_phi))) * to_samples;
+    lead = ceil(arrival(0));
+    while arrival(lead) > lead
+        lead = lead + 1;
+    end
+    window = min(max((0:T+L-1) + start - lead, 1), N_phi);
+    % The output already has one sample more than the convolution, so only
+    % whole samples of delay need room.
+    buffer = max(0, floor(lead - min(channel.phi_hat(array_index, window), [], 'all') * to_samples));
 end
 
 %% Convolution and insert the drift
@@ -133,12 +145,17 @@ for m = 1:M
     end
 
     if isfield(channel, 'phi_hat')
-        phi_m = channel.phi_hat(array_index(m), :) - phi_ref;
-        phase = exp(1j * phi_m(start:start+N-1)).';
+        % The output starts ceil(lead*q/p) samples of fs before the input,
+        % and the carrier it is shifted up with starts there too, so that
+        % much phase comes off.
+        phi_m = channel.phi_hat(array_index(m), :);
+        phase = exp(1j * (phi_m(start:start+N-1) - 2 * pi * fc * ceil(lead * q / p) / fs)).';
         output(1:N, m) = conv_out .* phase;
-        % Insert the drift. Past the end of phi_hat, hold its last value.
-        idx = min((0:T + L + buffer - 1) + start, numel(phi_m));
-        drift = phi_m(idx) ./ (2 * pi * fc);
+        % Insert the drift.  Output sample n is lead samples before
+        % signal_time(n), so the drift is read that much earlier.  Outside
+        % phi_hat, hold its first or last value.
+        idx = min(max((0:T + L + buffer - 1) + start - lead, 1), numel(phi_m));
+        drift = phi_m(idx) ./ (2 * pi * fc) - lead / fs_delay;
         output(:, m) = interp1(signal_time, output(:, m), signal_time+drift, 'spline', 0);
     elseif isfield(channel, 'theta_hat')
         phase = exp(1j * channel.theta_hat(array_index(m), start:start+N-1)).';
@@ -149,7 +166,13 @@ for m = 1:M
 end
 
 %% Resample to match the original sampling rate and upshift to fc
-output = resample(output, q, p, 'Dimension', 1);
+% The window starts lead samples of fs_delay before the input, which is not
+% always a whole number of samples of fs.  Zeros in front bring it to one,
+% and the surplus is cut afterwards, so the output stays on the sampling
+% grid of the input.
+z = mod(-lead, p);
+output = resample([zeros(z, M); output], q, p, 'Dimension', 1);
+output = output(floor(z * q / p)+1:end, :);
 output = 2 .* real(output .*exp(2j*pi*fc*(0:size(output, 1) - 1).'/fs));
 
 %% Bulk resampling, one factor per hydrophone
