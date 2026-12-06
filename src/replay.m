@@ -72,6 +72,8 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    drift used to be taken relative to each hydrophone's
 %                    own value at `start`, which shifted each by a different
 %                    delay and lost the delay and phase between hydrophones.
+%                    The room at the end of the output covers the delay at
+%                    the time the last sample arrives.
 %
 
 %% Simple checks
@@ -119,10 +121,17 @@ if isfield(channel, 'phi_hat')
     while arrival(lead) > lead
         lead = lead + 1;
     end
-    window = min(max((0:T+L-1) + start - lead, 1), N_phi);
-    % The output already has one sample more than the convolution, so only
-    % whole samples of delay need room.
-    buffer = max(0, floor(lead - min(channel.phi_hat(array_index, window), [], 'all') * to_samples));
+    % The same holds at the end: the delay that counts is the one at the time
+    % the last sample arrives, inside the room, so the room is raised until
+    % it covers the largest delay within it.  The output already has one
+    % sample more than the convolution, so only whole samples of delay need
+    % room.
+    room = @(b) floor(lead - min(channel.phi_hat(array_index, ...
+        min(max((0:T+L+b-1) + start - lead, 1), N_phi)), [], 'all') * to_samples);
+    buffer = max(0, room(0));
+    while room(buffer) > buffer
+        buffer = room(buffer);
+    end
 end
 
 %% Convolution and insert the drift

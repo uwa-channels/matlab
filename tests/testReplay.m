@@ -36,9 +36,13 @@ classdef testReplay < matlab.unittest.TestCase
     %                    band, and checks that a unit-power probe over the
     %                    full channel length gives output powers summing to
     %                    M, for N_s = 1 and N_s = 2.
-    %   - Dec.  2, 2026: Added testDelayAndPhaseBetweenHydrophones and
-    %                    testStartEqualsLeadingZeros; testOutputLength
-    %                    counts the delay from the start of the output.
+    %   - Dec.  2, 2026: Added testDelayAndPhaseBetweenHydrophones,
+    %                    testStartEqualsLeadingZeros,
+    %                    testStartEqualsLeadingZerosOnArray and
+    %                    testMatchesTheFormatEquations, the last two at a
+    %                    steady, an accelerating and a varying speed;
+    %                    testOutputLength counts the delay from the start of
+    %                    the output.
 
     properties (Constant)
         c = 1500;
@@ -48,6 +52,9 @@ classdef testReplay < matlab.unittest.TestCase
 
     properties (TestParameter)
         nsd = struct('fullBand', 1, 'halfBand', 2);
+        % How the speed of a receiver changes; see drift_of.
+        motion = {'steady', 'accelerating', 'varying'};
+        tracking = {'phi_hat', 'theta_hat'};
         params = { ...
             ...
             ... %% === Static ===
@@ -672,6 +679,144 @@ classdef testReplay < matlab.unittest.TestCase
             end
         end
 
+        function testStartEqualsLeadingZerosOnArray(testCase, motion)
+            % The same must hold on every hydrophone of an array in which
+            % each moves at its own speed, and a hydrophone must come out
+            % the same whichever others are replayed with it.  It must hold
+            % whether the speeds are steady, grow from rest at a constant
+            % acceleration, or sway: phi_hat accumulates over the record,
+            % and only a phase that is not a ramp shows whether replay reads
+            % it at the right time.
+            %
+            % The delays of the six hydrophones here change by -4 to 3 ms
+            % per second.  15 s in, the first leads by 60 ms and the second
+            % lags by 45 ms at a steady or a swaying speed, and by half as
+            % much when the speeds grow from rest.  The window starts where
+            % the first arrives and has room for the second, so the replay
+            % with zeros in front must hold nothing outside it.  The delay
+            % of the second grows throughout, so both replays make room for
+            % the same delay, the one at the time its last sample arrives,
+            % and must end at the same sample.  Hydrophones 5 and 3 neither
+            % lead nor lag the most.  Replayed alone, and in that order,
+            % they must still take their window from the whole array.
+
+            fs = 44.1e3; fc = 13e3; fs_delay = 8e3;
+            rates = [-4, 3, 0, -1, 2, -2.5] * 1e-3;
+            M = numel(rates);
+            channel = drift_channel(fc, fs_delay, 400, 64, 0);
+            channel.h_hat = repmat(channel.h_hat, 1, M);
+            t = (0:size(channel.phi_hat, 2) - 1) / fs_delay;
+            channel.phi_hat = -2 * pi * fc * drift_of(motion, rates.', t);
+            n0 = 15 * fs_delay + 1;
+            quiet = zeros(0.01 * fs, 1);
+            x = [quiet; randn(0.1 * fs, 1); quiet];
+
+            late = replay(x, fs, 1:M, channel, n0);
+            whole = replay([zeros((n0 - 1) * fs / fs_delay, 1); x], ...
+                fs, 1:M, channel, 1);
+            last = size(whole, 1);
+            whole = [whole; zeros(size(late))];
+            [r, lags] = xcorr(whole(:, 1), late(:, 1));
+            [~, k] = max(r);
+            inside = lags(k) + (1:size(late, 1));
+            testCase.verifyEqual(inside(end), last, ...
+                'The two replays do not end at the same sample.');
+            outside = whole;
+            outside(inside, :) = [];
+            for m = 1:M
+                same = whole(inside, m);
+                testCase.verifyLessThan(norm(late(:, m) - same) / norm(same), ...
+                    1e-6, sprintf(['Hydrophone %d: a replay from a late ', ...
+                    'start differs from one with zeros in front.'], m));
+                testCase.verifyLessThan(norm(outside(:, m)) / norm(same), ...
+                    1e-6, sprintf(['Hydrophone %d: the output window ', ...
+                    'leaves part of the signal out.'], m));
+            end
+
+            pick = [5, 3];
+            alone = replay(x, fs, pick, channel, n0);
+            n = size(alone, 1);
+            testCase.verifyLessThan(n, size(late, 1), ...
+                'Hydrophones 5 and 3 need less room than the whole array.');
+            testCase.verifyLessThan( ...
+                norm(alone - late(1:n, pick)) / norm(alone), 1e-6, ...
+                'Hydrophones replayed alone differ from the same ones in the array.');
+        end
+
+        function testMatchesTheFormatEquations(testCase, tracking, motion)
+            % Late in a record, the output must be the signal that the
+            % equations of the file format give, with every sample of the
+            % phase and every snapshot of h_hat taken at its own instant:
+            % phi_hat(:, n) or theta_hat(:, n) at (n - 1)/fs_delay,
+            % h_hat(:, :, 1+i) at i/fs_time, and the first sample of the
+            % input at (start - 1)/fs_delay.
+            %
+            % The input is three tones under a smooth window and the channel
+            % is one tap whose gain turns at 0.3 Hz, so the equations have a
+            % closed form.  The receiver closes at 4.5 m/s, then recedes at
+            % 3 m/s: steadily, from rest at a constant acceleration, or with
+            % a sway.  With phi_hat the output may start a whole number of
+            % samples from the input, and it must hold the whole signal.
+            % With theta_hat it starts with the input.
+            %
+            % The resampling filters ripple by 0.2 % in the band, which
+            % limits the match.  A phase taken one sample late differs by
+            % 1.5 % or more at these speeds, and h_hat taken one snapshot
+            % late by 9 %.
+
+            fs = 44.1e3; fc = 13e3; fs_delay = 8e3; L = 64;
+            n0 = 15 * fs_delay + 1;
+            t_start = (n0 - 1) / fs_delay;
+            gain = @(t) exp(2j * pi * 0.3 * t);
+            T_x = 0.1;
+            u = @(s) (s > 0 & s < T_x) .* sin(pi * s / T_x).^2 ...
+                .* (exp(-2j * pi * 310 * s) + 0.7j * exp(2j * pi * 90 * s) ...
+                - 0.5 * exp(2j * pi * 420 * s));
+            s = (0:T_x * fs - 1).' / fs;
+            x = real(u(s) .* exp(2j * pi * fc * s));
+
+            for rate = [-3e-3, 2e-3]
+                drift = @(t) drift_of(motion, rate, t);
+                channel = drift_channel(fc, fs_delay, 400, L, 0);
+                t = (0:size(channel.phi_hat, 2) - 1) / fs_delay;
+                channel = rmfield(channel, 'phi_hat');
+                channel.(tracking) = -2 * pi * fc * drift(t);
+                N_time = size(channel.h_hat, 3);
+                channel.h_hat(L/2, 1, :) = gain((0:N_time-1) / channel.params.fs_time);
+
+                y = replay(x, fs, 1, channel, n0);
+
+                % The equations, at the times s from the first input sample,
+                % on the sampling grid of the input.
+                margin = 0.1 * fs;
+                s = (-margin:size(y, 1) + margin).' / fs;
+                if strcmp(tracking, 'phi_hat')
+                    shifted = s - drift(t_start + s);
+                else
+                    shifted = s;
+                end
+                expected = real(gain(t_start + shifted) ...
+                    .* u(shifted - (L / 2 - 1) / fs_delay) ...
+                    .* exp(2j * pi * fc * (s - drift(t_start + shifted))));
+
+                [r, lags] = xcorr(expected, y);
+                [~, k] = max(r);
+                inside = lags(k) + (1:size(y, 1));
+                same = expected(inside);
+                outside = expected;
+                outside(inside) = [];
+                label = sprintf('%s, %s, %+g ms/s: ', tracking, motion, rate * 1e3);
+                testCase.verifyLessThan(norm(y - same) / norm(same), 5e-3, ...
+                    [label, 'the output differs from the equations.']);
+                testCase.verifyLessThan(norm(outside) / norm(same), 5e-3, ...
+                    [label, 'the output leaves part of the signal out.']);
+                if strcmp(tracking, 'theta_hat')
+                    testCase.verifyEqual(lags(k), margin, ...
+                        [label, 'the output does not start with the input.']);
+                end
+            end
+        end
+
         function testVectorFResamp(testCase)
             % f_resamp may hold one factor per hydrophone.  Each column of the
             % output must then equal a replay through that hydrophone alone
@@ -899,6 +1044,21 @@ channel.version = 1.0;
 channel.params = struct('fs_delay', fs_delay, 'fs_time', fs_time, 'fc', fc);
 t = (0:N_time/fs_time*fs_delay - 1) / fs_delay;
 channel.phi_hat = -2 * pi * fc * rate * t;
+end
+
+function delay = drift_of(motion, rate, t)
+% The delay drift [s] at the times T of a receiver whose delay changes by
+% RATE seconds per second: steadily, from rest at a constant acceleration
+% that reaches that speed at 15 s, or steadily with a sway of 2.5 ms/s
+% twice a second.
+switch motion
+    case 'steady'
+        delay = rate * t;
+    case 'accelerating'
+        delay = rate * t.^2 / 30;
+    case 'varying'
+        delay = rate * t + 2e-4 * (1 - cos(4 * pi * t));
+end
 end
 
 function h = place_taps(L, M, delays, gains, Tmp, fs_delay)
