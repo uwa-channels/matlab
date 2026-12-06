@@ -103,6 +103,8 @@ The time dimension of `theta_hat` or `phi_hat` and the third dimension of `h_hat
 size(theta_hat, 2) / params.fs_delay == size(h_hat, 3) / params.fs_time
 ```
 
+The final impulse-response snapshot is held through the end of its nominal time interval. The entire unwarped convolution must fit within the record, including when the start is selected randomly.
+
 ## Optional fields
 
 ### `f_resamp`

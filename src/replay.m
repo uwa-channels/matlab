@@ -74,10 +74,14 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    delay and lost the delay and phase between hydrophones.
 %                    The room at the end of the output covers the delay at
 %                    the time the last sample arrives.
+%   - Dec.  6, 2026: The whole convolution must fit in the record: a
+%                    `start` that does not allow it is an error, and a
+%                    random one is drawn from those that do.  The last
+%                    snapshot of h_hat is held through its interval.
 %
 
 %% Simple checks
-validate_inputs(input, fs, array_index, channel);
+validate_inputs(array_index, channel);
 
 %% Unpacking variables
 fs_delay = channel.params.fs_delay; % Sampling rate in delay domain.
@@ -92,12 +96,19 @@ baseband = input .* exp(-2j*pi*fc*(0:size(input, 1) - 1).'/fs);
 baseband = resample(baseband, p, q);
 T = length(baseband);
 
-%% Assign random start point in time (for reproducibility only)
-T_max = size(channel.h_hat, 3) / fs_time * fs_delay;
-if nargin ~= 5
-    start = randi([1, T_max - T - L]);
+%% Choose a start whose entire convolution fits inside the record
+N = T + L - 1;
+record_samples = ceil(size(channel.h_hat, 3) * fs_delay / fs_time);
+last_start = record_samples - N + 1;
+assert(last_start >= 1, 'replay:inputTooLong', ...
+    'The convolution exceeds the channel duration.');
+if isempty(varargin)
+    start = randi(last_start);
 else
-    start = varargin{end};
+    start = varargin{1};
+    assert(numel(varargin) == 1 && isnumeric(start) && isscalar(start) && ...
+        isreal(start) && start == fix(start) && start >= 1 && start <= last_start, ...
+        'replay:invalidStart', 'Start must be an integer from 1 to %d.', last_start);
 end
 
 %% Room for the delay drift
@@ -142,10 +153,14 @@ channel_time = (0:size(channel.h_hat, 3) - 1) ./ fs_time;
 % channel_time uses for h_hat and the same one unpack.m assumes, so the
 % samples starting at index `start` sit at (start-1)/fs_delay onwards.
 signal_time = ((0:T + L + buffer - 1) + start - 1) ./ fs_delay;
-N = T + L - 1;
+tap_time = min(signal_time(1:N), channel_time(end));
 for m = 1:M
-    h_hat_m = flip(squeeze(channel.h_hat(:, array_index(m), :)).', 2);
-    ir = interp1(channel_time, h_hat_m, signal_time, 'spline', 0);
+    h_hat_m = flip(reshape(channel.h_hat(:, array_index(m), :), L, []).', 2);
+    if numel(channel_time) == 1
+        ir = repmat(h_hat_m, N, 1);
+    else
+        ir = reshape(interp1(channel_time, h_hat_m, tap_time, 'spline'), N, L);
+    end
 
     % Time-varying convolution
     conv_out = zeros(N, 1);
@@ -208,23 +223,13 @@ end
 end
 
 
-function validate_inputs(input, fs, index, channel)
+function validate_inputs(index, channel)
 % Channel version checking
 assert(channel.version >= 1.0, ...
     'The minimum version of the channel matrix is 1.0, and you have %.1f.', ...
     channel.version);
 
-% Get constants
-T = size(input, 1);
-T = T / fs;
 N = size(channel.h_hat, 2);
-T_max = size(channel.h_hat, 3);
-T_max = T_max / channel.params.fs_time;
-
-% Check the signal lengths
-assert(T < T_max, ...
-    'Duration of the input signal, %.2fms, should be no larger than %.2fms.', ...
-    T*1e3, T_max*1e3);
 
 % Check the hydrophone indices
 assert(length(unique(index)) == length(index), ...

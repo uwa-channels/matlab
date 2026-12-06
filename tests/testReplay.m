@@ -43,7 +43,9 @@ classdef testReplay < matlab.unittest.TestCase
     %                    steady, an accelerating and a varying speed;
     %                    testOutputLength counts the delay from the start of
     %                    the output.
-    %   - Dec.  6, 2026: Added testPhaseFollowsTheFormatEquations.
+    %   - Dec.  6, 2026: Added testPhaseFollowsTheFormatEquations,
+    %                    testFinalIntervalAndStartBounds and
+    %                    testRecedingTerminalBurst.
 
     properties (Constant)
         c = 1500;
@@ -556,6 +558,35 @@ classdef testReplay < matlab.unittest.TestCase
                     '%+g: the burst at the end of the input is missing ', ...
                     '(%.2f).'], rate, tail));
             end
+        end
+
+        function testFinalIntervalAndStartBounds(testCase)
+            c = drift_channel(1100, 1000, 20, 2, 0);
+            x = cos(2*pi*1100*(0:79)'/4000);
+            for tracked = [true false]
+                if ~tracked
+                    c = rmfield(c, 'phi_hat');
+                end
+                ref = replay(x, 4000, 1, c, 1);
+                testCase.verifyGreaterThan(norm(ref), 1);
+                testCase.verifyEqual(replay(x, 4000, 1, c, 980), ref, 'AbsTol', 1e-10);
+                testCase.verifyError(@() replay(x, 4000, 1, c, 981), 'replay:invalidStart');
+                full = repmat(x, 50, 1);
+                full = full(1:3996);
+                testCase.verifyEqual(replay(full, 4000, 1, c), replay(full, 4000, 1, c, 1));
+            end
+        end
+
+        function testRecedingTerminalBurst(testCase)
+            rate = 0.25;
+            c = drift_channel(1100, 1000, 40, 2, rate);
+            t = (0:3599)'/4000;
+            x = exp(-0.5*((t-0.89)/0.002).^2).*cos(2*pi*1100*t);
+            y = replay(x, 4000, 1, c, 1);
+            ref = replay([x; zeros(400,1)], 4000, 1, c, 1);
+            [~, peak] = max(abs(hilbert(y)));
+            testCase.verifyEqual((peak-1)/4000, 0.89/(1-rate), 'AbsTol', 0.003);
+            testCase.verifyEqual(sum(y.^2)/sum(ref.^2), 1, 'AbsTol', 0.01);
         end
 
         function testOutputLength(testCase)
@@ -1075,7 +1106,7 @@ classdef testReplay < matlab.unittest.TestCase
             N_time = 40;                                % 2 s of channel
             channel = drift_channel(fc, fs_delay, N_time, L, 2e-3);
             T_max = N_time / fs_time * fs_delay;
-            T = T_max - L - 5;                          % 5 valid starts
+            T = T_max - L - 5;                          % a few valid starts
             x = randn(T * fs / fs_delay, 1);
             for k = 1:200
                 y = replay(x, fs, 1, channel);
