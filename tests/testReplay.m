@@ -43,6 +43,7 @@ classdef testReplay < matlab.unittest.TestCase
     %                    steady, an accelerating and a varying speed;
     %                    testOutputLength counts the delay from the start of
     %                    the output.
+    %   - Dec.  6, 2026: Added testPhaseFollowsTheFormatEquations.
 
     properties (Constant)
         c = 1500;
@@ -815,6 +816,71 @@ classdef testReplay < matlab.unittest.TestCase
                         [label, 'the output does not start with the input.']);
                 end
             end
+        end
+
+        function testPhaseFollowsTheFormatEquations(testCase, tracking, motion)
+            % Through a long signal, the phase of the output must stay
+            % within a milliradian of the phase that the equations of the
+            % file format give.
+            %
+            % testMatchesTheFormatEquations compares waveforms, and the
+            % ripple of the resampling filters limits it to 0.5 %.  The
+            % phase of a tone does not see that ripple, so it shows an index
+            % that is off by one where the waveform does not.  A 2 s tone at
+            % the carrier goes through one tap whose gain turns at 0.3 Hz,
+            % 15 s into the record, while the receiver closes at 4.5 m/s:
+            % steadily, from rest at a constant acceleration, or with a
+            % sway.  The phase is compared where the tone is at full
+            % amplitude.
+            %
+            % The phase stays within 0.3 mrad.  A phase read one sample late
+            % is off by 6.8 mrad for each m/s of speed, 5 mrad or more here,
+            % and h_hat read one snapshot late by 94 mrad.
+
+            fs = 44.1e3; fc = 13e3; fs_delay = 8e3; L = 64; rate = -3e-3;
+            n0 = 15 * fs_delay + 1;
+            t_start = (n0 - 1) / fs_delay;
+            tau0 = (L / 2 - 1) / fs_delay;
+            gain = @(t) exp(2j * pi * 0.3 * t);
+            T_x = 2;
+            u = @(s) sin(pi / 2 * min(max(min(s, T_x - s) / 0.05, 0), 1)).^2;
+            s = (0:T_x * fs - 1).' / fs;
+            x = u(s) .* cos(2 * pi * fc * s);
+
+            drift = @(t) drift_of(motion, rate, t);
+            channel = drift_channel(fc, fs_delay, 400, L, 0);
+            t = (0:size(channel.phi_hat, 2) - 1) / fs_delay;
+            channel = rmfield(channel, 'phi_hat');
+            channel.(tracking) = -2 * pi * fc * drift(t);
+            N_time = size(channel.h_hat, 3);
+            channel.h_hat(L/2, 1, :) = gain((0:N_time-1) / channel.params.fs_time);
+
+            y = replay(x, fs, 1, channel, n0);
+
+            % The equations, at the times s from the first input sample, on
+            % the sampling grid of the input.
+            margin = 0.1 * fs;
+            s = (-margin:size(y, 1) + margin).' / fs;
+            if strcmp(tracking, 'phi_hat')
+                shifted = s - drift(t_start + s);
+            else
+                shifted = s;
+            end
+            expected = gain(t_start + shifted) .* u(shifted - tau0) ...
+                .* exp(2j * pi * fc * (s - drift(t_start + shifted)));
+
+            [r, lags] = xcorr(real(expected), y);
+            [~, k] = max(r);
+            inside = lags(k) + (1:size(y, 1)).';
+            turn = angle(hilbert(y) .* conj(expected(inside)));
+            % Away from the ramps of the tone and the ends of the output.
+            flat = u(shifted(inside) - tau0 - 0.1) == 1 ...
+                & u(shifted(inside) - tau0 + 0.1) == 1;
+            testCase.verifyGreaterThan(nnz(flat), 1.5 * fs, ...
+                'The tone at full amplitude is not in the output.');
+            testCase.verifyLessThan(max(abs(turn(flat))), 1e-3, ...
+                sprintf(['%s, %s: the phase of the output leaves the phase ', ...
+                'of the equations.'], tracking, motion));
         end
 
         function testVectorFResamp(testCase)
