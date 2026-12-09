@@ -78,6 +78,16 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    `start` that does not allow it is an error, and a
 %                    random one is drawn from those that do.  The last
 %                    snapshot of h_hat is held through its interval.
+%   - Dec.  9, 2026: The delay drift is reinserted as the exact inverse of
+%                    est.m, which reads the recording at
+%                    t - phi_hat(t)/(2*pi*fc): each sample is put at the
+%                    instant it arrives, and the uniform grid is read from
+%                    there.  The drift used to be read at the time of the
+%                    output sample, which is that inverse only to first
+%                    order in the Doppler.  phi_hat is now a resampling
+%                    factor that changes with time, 1 - phi_hat'/(2*pi*fc),
+%                    and the ramp 2*pi*fc*(1 - f)*t gives the output of
+%                    f_resamp = f.
 %
 
 %% Simple checks
@@ -124,25 +134,10 @@ lead = 0;
 buffer = 0;
 if isfield(channel, 'phi_hat')
     to_samples = fs_delay / (2 * pi * fc);
-    N_phi = size(channel.phi_hat, 2);
-    % The drift that counts is the one at the time the signal arrives, lead
-    % samples before start, so lead is raised until it covers that drift.
-    arrival = @(n) max(channel.phi_hat(:, min(max(start - n, 1), N_phi))) * to_samples;
-    lead = ceil(arrival(0));
-    while arrival(lead) > lead
-        lead = lead + 1;
-    end
-    % The same holds at the end: the delay that counts is the one at the time
-    % the last sample arrives, inside the room, so the room is raised until
-    % it covers the largest delay within it.  The output already has one
-    % sample more than the convolution, so only whole samples of delay need
-    % room.
-    room = @(b) floor(lead - min(channel.phi_hat(array_index, ...
-        min(max((0:T+L+b-1) + start - lead, 1), N_phi)), [], 'all') * to_samples);
-    buffer = max(0, room(0));
-    while room(buffer) > buffer
-        buffer = room(buffer);
-    end
+    % est reads the recording at t - phi_hat(t)/(2 pi fc), so sample n of the
+    % result arrives that much early, and the first and last ones bound it.
+    lead = ceil(max(channel.phi_hat(:, start)) * to_samples);
+    buffer = max(0, floor(lead - min(channel.phi_hat(array_index, start+N-1)) * to_samples));
 end
 
 %% Convolution and insert the drift
@@ -175,12 +170,10 @@ for m = 1:M
         phi_m = channel.phi_hat(array_index(m), :);
         phase = exp(1j * (phi_m(start:start+N-1) - 2 * pi * fc * ceil(lead * q / p) / fs)).';
         output(1:N, m) = conv_out .* phase;
-        % Insert the drift.  Output sample n is lead samples before
-        % signal_time(n), so the drift is read that much earlier.  Outside
-        % phi_hat, hold its first or last value.
-        idx = min(max((0:T + L + buffer - 1) + start - lead, 1), numel(phi_m));
-        drift = phi_m(idx) ./ (2 * pi * fc) - lead / fs_delay;
-        output(:, m) = interp1(signal_time, output(:, m), signal_time+drift, 'spline', 0);
+        % Insert the drift: put each sample at the instant it arrives and
+        % read the uniform grid, which starts lead samples before start.
+        arrive = signal_time(1:N) - phi_m(start:start+N-1) ./ (2 * pi * fc);
+        output(:, m) = interp1(arrive, output(1:N, m), signal_time - lead / fs_delay, 'spline', 0);
     elseif isfield(channel, 'theta_hat')
         phase = exp(1j * channel.theta_hat(array_index(m), start:start+N-1)).';
         output(1:N, m) = conv_out .* phase;

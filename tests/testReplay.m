@@ -46,6 +46,11 @@ classdef testReplay < matlab.unittest.TestCase
     %   - Dec.  6, 2026: Added testPhaseFollowsTheFormatEquations,
     %                    testFinalIntervalAndStartBounds and
     %                    testRecedingTerminalBurst.
+    %   - Dec.  9, 2026: The equations of phi_hat put each sample at the
+    %                    instant it arrives, t - phi_hat(t)/(2*pi*fc), which
+    %                    the two tests of the format equations and
+    %                    testRecedingTerminalBurst now expect.  Added
+    %                    testPhiHatRampEqualsFResamp.
 
     properties (Constant)
         c = 1500;
@@ -585,7 +590,7 @@ classdef testReplay < matlab.unittest.TestCase
             y = replay(x, 4000, 1, c, 1);
             ref = replay([x; zeros(400,1)], 4000, 1, c, 1);
             [~, peak] = max(abs(hilbert(y)));
-            testCase.verifyEqual((peak-1)/4000, 0.89/(1-rate), 'AbsTol', 0.003);
+            testCase.verifyEqual((peak-1)/4000, 0.89*(1+rate), 'AbsTol', 0.003);
             testCase.verifyEqual(sum(y.^2)/sum(ref.^2), 1, 'AbsTol', 0.01);
         end
 
@@ -823,7 +828,13 @@ classdef testReplay < matlab.unittest.TestCase
                 margin = 0.1 * fs;
                 s = (-margin:size(y, 1) + margin).' / fs;
                 if strcmp(tracking, 'phi_hat')
-                    shifted = s - drift(t_start + s);
+                    % What was sent at `shifted` arrives at shifted + drift:
+                    % solve shifted + drift(t_start + shifted) = s.  Each
+                    % pass brings it more than 100 times closer.
+                    shifted = s;
+                    for pass = 1:5
+                        shifted = s - drift(t_start + shifted);
+                    end
                 else
                     shifted = s;
                 end
@@ -893,7 +904,11 @@ classdef testReplay < matlab.unittest.TestCase
             margin = 0.1 * fs;
             s = (-margin:size(y, 1) + margin).' / fs;
             if strcmp(tracking, 'phi_hat')
-                shifted = s - drift(t_start + s);
+                % What was sent at `shifted` arrives at shifted + drift.
+                shifted = s;
+                for pass = 1:5
+                    shifted = s - drift(t_start + shifted);
+                end
             else
                 shifted = s;
             end
@@ -912,6 +927,42 @@ classdef testReplay < matlab.unittest.TestCase
             testCase.verifyLessThan(max(abs(turn(flat))), 1e-3, ...
                 sprintf(['%s, %s: the phase of the output leaves the phase ', ...
                 'of the equations.'], tracking, motion));
+        end
+
+        function testPhiHatRampEqualsFResamp(testCase)
+            % phi_hat is a resampling factor that changes with time: est.m
+            % reads the recording at t - phi_hat(t)/(2*pi*fc), so at each
+            % instant it resamples by 1 - phi_hat'(t)/(2*pi*fc).  The ramp
+            % phi_hat = 2*pi*fc*(1 - f)*t is then the constant factor f, and
+            % must give the output of f_resamp = f.
+            %
+            % A 2 s sweep over 3 kHz goes through three taps, from the start
+            % of the record, where the ramp is zero, at 15 m/s in each
+            % direction.  The two outputs differ by 0.15 %, the spline
+            % against the filter of resample.  With the drift read at the
+            % time of the output sample, as before Dec. 9, 2026, they differ
+            % by 26 % or more.
+
+            fs = 48e3; fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 64; N_time = 100;
+            channel = struct('version', 1.0);
+            channel.params = struct('fs_delay', fs_delay, 'fs_time', fs_time, 'fc', fc);
+            channel.h_hat = zeros(L, 1, N_time);
+            channel.h_hat([8, 21, 40], 1, :) = repmat([1; -0.5; 0.3j], 1, 1, N_time);
+            t = (0:N_time/fs_time*fs_delay - 1) / fs_delay;
+            s = (0:2*fs-1).' / fs;
+            x = cos(2 * pi * ((fc - 1500) * s + 750 * s.^2)) .* hann(2*fs);
+
+            for f = [1.01, 0.99]
+                bulk = channel;
+                bulk.f_resamp = f;
+                expected = replay(x, fs, 1, bulk, 1);
+                ramp = channel;
+                ramp.phi_hat = 2 * pi * fc * (1 - f) * t;
+                y = replay(x, fs, 1, ramp, 1);
+                n = min(numel(y), numel(expected));
+                testCase.verifyLessThan(norm(y(1:n) - expected(1:n)) / norm(expected), 5e-3, ...
+                    sprintf('f = %g: the ramp of phi_hat does not give the output of f_resamp.', f));
+            end
         end
 
         function testVectorFResamp(testCase)

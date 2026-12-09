@@ -72,13 +72,23 @@ The estimation scripts save their one tracked phase as `phi_hat` with delay trac
   \hat\varphi(nT_s) = -2\pi f_c\, \Delta\tau(nT_s)
   ```
 
-  Unpacking first reinserts the phase, multiplying the drift-free response by $`e^{j\hat\varphi(nT_s)}`$ to obtain the signal $`\bar y_{\text{r}}(nT_s)`$. It then reinserts the delay drift by evaluating that signal at shifted instants,
+  `phi_hat` is on the clock of the transmitter: what is sent at $`nT_s`$ arrives at $`nT_s + \Delta\tau(nT_s)`$. The estimation reads the recording at these instants and removes the phase. This resamples the passband recording by the factor $`1 - \hat\varphi'(t)/(2\pi f_c)`$, which changes with time.
+
+  `replay` does the inverse. It first reinserts the phase, multiplying the drift-free signal by $`e^{j\hat\varphi(nT_s)}`$ to obtain the signal $`\bar y_{\text{r}}(nT_s)`$. It then puts each sample at the instant it arrives,
+
+  ```math
+  \bar v_{\text{r}}\left(nT_s - \frac{\hat\varphi(nT_s)}{2\pi f_c}\right) = \bar y_{\text{r}}(nT_s)
+  ```
+
+  and reads $`\bar v_{\text{r}}`$ on the uniform grid by spline interpolation. A ramp $`\hat\varphi(t) = 2\pi f_c\,(1 - f)\,t`$ therefore gives the same output as `f_resamp` $`= f`$.
+
+  `unpack` reinserts the drift on the time axis of its snapshots instead, by evaluating the signal at shifted instants,
 
   ```math
   \bar v_{\text{r}}(nT_s) = \mathcal{I}\left[\bar y_{\text{r}}\left(nT_s + \frac{\hat\varphi(nT_s)}{2\pi f_c}\right)\right]
   ```
 
-  where $`\mathcal{I}[\cdot]`$ denotes interpolation, implemented here as spline interpolation.
+  where $`\mathcal{I}[\cdot]`$ denotes spline interpolation. This equals the equation of `replay` to first order in the Doppler factor.
 
   `phi_hat` accumulates over the whole record, so its absolute value can reach hundreds of samples of delay. `replay` reinserts it as it is: a replay that starts at sample $`n_0`$ gives what a replay from the first sample gives when the input is preceded by zeros up to $`n_0`$. So that the drift cuts off neither end of the signal, the output is a window on that result. The window starts a whole number of samples of `fs_delay` before $`n_0`$, or after it, where the receiver that leads arrives, among all the receivers in the file; its first sample falls on the sampling grid of the input, and it is padded by the largest delay the drift reaches within it. Every receiver is moved by the same number of samples, so the delays and phases between receivers are those of the record.
 
