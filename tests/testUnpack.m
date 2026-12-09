@@ -412,12 +412,15 @@ classdef testUnpack < matlab.unittest.TestCase
                 t = (0:size(u_f, 3) - 1) / fs_out;
                 keep = t / f > 0.2 & t / f < t(end) - 0.2;
 
-                err = norm(u_phi(:, 1, keep) - u_f(:, 1, keep), 'fro') ...
-                    / norm(u_f(:, 1, keep), 'fro');
+                % As matrices: norm takes no 3-D array on R2021a.
+                u_f = squeeze(u_f(:, 1, :));
+                u_phi = squeeze(u_phi(:, 1, :));
+                err = norm(u_phi(:, keep) - u_f(:, keep), 'fro') ...
+                    / norm(u_f(:, keep), 'fro');
                 testCase.verifyLessThan(err, 1e-9, sprintf(['f = %g: the ramp of ', ...
                     'phi_hat unpacks %.1e from f_resamp.'], f, err));
 
-                g = squeeze(sum(u_f(:, 1, keep), 1)).' / sum(taps);
+                g = sum(u_f(:, keep), 1) / sum(taps);
                 predicted = 2 * pi * (nu / f + fc * (1 / f - 1)) * t(keep);
                 residual = angle(g .* exp(-1j * predicted));
                 testCase.verifyLessThan(max(abs(residual)), 1e-3, sprintf(['f = %g: ', ...
