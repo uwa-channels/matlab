@@ -10,6 +10,8 @@ classdef testUnpack < matlab.unittest.TestCase
     %     Unpack re-inserts both phase and delay drift.
     %   f_resamp: bulk Doppler. Adds linear phase ramp + delay drift.
     %     testFResampRampOrigin, testFResampRampRate, testVectorFResamp.
+    %   testPhiHatRampEqualsFResamp: a ramp of phi_hat unpacks as f_resamp
+    %     does, and both read h_hat on its own clock.
     %
     % Other m-files required: unpack.m
     % Subfunctions: place_taps, randsamples
@@ -35,6 +37,8 @@ classdef testUnpack < matlab.unittest.TestCase
     %                    Added testInvalidInputs for validate_inputs.
     %   - Nov.  4, 2026: testVectorFResamp and testInvalidInputs check the
     %                    automatic padding unpack applies without buffers.
+    %   - Dec.  9, 2026: Added testPhiHatRampEqualsFResamp, for the time
+    %                    axis of unpack, which is the clock of the receiver.
 
     properties (Constant)
         c = 1500;
@@ -365,6 +369,61 @@ classdef testUnpack < matlab.unittest.TestCase
                 sprintf(['The f_resamp phase ramp advances at the wrong rate: ', ...
                 'worst residual %.2e rad against a total ramp of %.3f rad.'], ...
                 max(abs(residual)), predicted(end)));
+        end
+
+        function testPhiHatRampEqualsFResamp(testCase)
+            % The ramp phi_hat = 2*pi*fc*(1 - f)*t is a resampling by f, so it
+            % must unpack as f_resamp = f does.
+            %
+            % The time axis of unpack is the clock of the receiver.  What the
+            % file holds at s arrives at t = f*s, so the snapshot at t takes
+            % h_hat at t/f, and its phase is 2*pi*fc*(1/f - 1)*t.  The taps
+            % rotate at nu Hz on the clock of h_hat to mark that instant: the
+            % sum over the delay axis, which the delay drift does not change,
+            % must rotate as exp(j*2*pi*nu*t/f) and the ramp together.
+            %
+            % With phi_hat and h_hat read at the time of the snapshot, the two
+            % channels drift apart by |1 - f| of the drift, about one sample
+            % of delay in 0.6 s here, and the taps rotate at nu instead of
+            % nu/f, which is 0.5 rad after 4 s.
+
+            fc = 15e3; fs_delay = 16e3; fs_time = 100; fs_out = 160;
+            L = 128; N_time = 500; nu = 2;
+            taps = zeros(L, 1);
+            taps([21, 40, 63]) = [1; 0.5 - 0.2j; 0.25 + 0.1j];
+
+            channel = struct();
+            channel.h_hat = taps .* reshape(exp(2j * pi * nu * (0:N_time - 1) / fs_time), 1, 1, []);
+            channel.version = 1.0;
+            channel.params = struct('fs_delay', fs_delay, 'fs_time', fs_time, 'fc', fc);
+            t_phi = (0:ceil(N_time * fs_delay / fs_time) - 1) / fs_delay;
+
+            for f = [1.01, 0.99]
+                bulk = channel;
+                bulk.f_resamp = f;
+                ramp = channel;
+                ramp.phi_hat = 2 * pi * fc * (1 - f) * t_phi;
+                % Room for a drift of 1 % of 5 s, 800 samples, on either side.
+                u_f = unpack(fs_out, 1, bulk, 7, 7);
+                u_phi = unpack(fs_out, 1, ramp, 7, 7);
+
+                % Leave out the transients of resample, 0.2 s at both ends
+                % of the record, which the receiver has at t = f*s.
+                t = (0:size(u_f, 3) - 1) / fs_out;
+                keep = t / f > 0.2 & t / f < t(end) - 0.2;
+
+                err = norm(u_phi(:, 1, keep) - u_f(:, 1, keep), 'fro') ...
+                    / norm(u_f(:, 1, keep), 'fro');
+                testCase.verifyLessThan(err, 1e-9, sprintf(['f = %g: the ramp of ', ...
+                    'phi_hat unpacks %.1e from f_resamp.'], f, err));
+
+                g = squeeze(sum(u_f(:, 1, keep), 1)).' / sum(taps);
+                predicted = 2 * pi * (nu / f + fc * (1 / f - 1)) * t(keep);
+                residual = angle(g .* exp(-1j * predicted));
+                testCase.verifyLessThan(max(abs(residual)), 1e-3, sprintf(['f = %g: ', ...
+                    'the snapshot at t does not hold h_hat at t/f; its phase is ', ...
+                    '%.1e rad off.'], f, max(abs(residual))));
+            end
         end
 
         function testVectorFResamp(testCase)

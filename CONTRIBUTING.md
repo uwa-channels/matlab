@@ -82,13 +82,13 @@ The estimation scripts save their one tracked phase as `phi_hat` with delay trac
 
   and reads $`\bar v_{\text{r}}`$ on the uniform grid by spline interpolation. A ramp $`\hat\varphi(t) = 2\pi f_c\,(1 - f)\,t`$ therefore gives the same output as `f_resamp` $`= f`$.
 
-  `unpack` reinserts the drift on the time axis of its snapshots instead, by evaluating the signal at shifted instants,
+  `unpack` gives the response on the same clock, that of the receiver. For the time $`t`$ of a snapshot it finds the instant $`s`$ of the file that arrives then,
 
   ```math
-  \bar v_{\text{r}}(nT_s) = \mathcal{I}\left[\bar y_{\text{r}}\left(nT_s + \frac{\hat\varphi(nT_s)}{2\pi f_c}\right)\right]
+  s - \frac{\hat\varphi(s)}{2\pi f_c} = t
   ```
 
-  where $`\mathcal{I}[\cdot]`$ denotes spline interpolation. This equals the equation of `replay` to first order in the Doppler factor.
+  by interpolation with the two axes exchanged, and takes `h_hat` and `phi_hat` at $`s`$. The snapshot is $`\hat{\underline{h}}(\tau + s - t,\, s)\, e^{j\hat\varphi(s)}`$: the taps are moved by the drift $`s - t = \hat\varphi(s)/(2\pi f_c)`$ and rotated by the phase. A ramp of `phi_hat` therefore unpacks as `f_resamp` does. Before the first instant of the file arrives and after the last one, `phi_hat` and `h_hat` stay as they are there.
 
   `phi_hat` accumulates over the whole record, so its absolute value can reach hundreds of samples of delay. `replay` reinserts it as it is: a replay that starts at sample $`n_0`$ gives what a replay from the first sample gives when the input is preceded by zeros up to $`n_0`$. So that the drift cuts off neither end of the signal, the output is a window on that result. The window starts a whole number of samples of `fs_delay` before $`n_0`$, or after it, where the receiver that leads arrives, among all the receivers in the file; its first sample falls on the sampling grid of the input, and it is padded by the largest delay the drift reaches within it. Every receiver is moved by the same number of samples, so the delays and phases between receivers are those of the record.
 
@@ -121,7 +121,7 @@ The final impulse-response snapshot is held through the end of its nominal time 
 
 * **Type**: Scalar, or vector of size `[receiver, 1]` or `[1, receiver]` (double precision)
 * **Units**: Unitless resampling factor
-* **Description**: A time-invariant resampling factor applied to the output signal. A scalar applies to every receiver; a vector holds one factor per receiver, in the order of the second dimension of `h_hat`, and is indexed by `array_index` like the rows of `phi_hat`. `replay` resamples each output column by its own factor and zero-pads the shorter columns to the longest. This is typically the inverse of a resampling operation applied to remove the nominal Doppler frequency offset before channel estimation. `replay` applies it after the time-varying convolution, by resampling the output. `unpack` instead converts it into a linear phase ramp $`(1/f_{\text{resamp}} - 1)\,2\pi f_c t`$, which it reinserts as both a phase and a delay drift, in the same way as `phi_hat`.
+* **Description**: A time-invariant resampling factor applied to the output signal. A scalar applies to every receiver; a vector holds one factor per receiver, in the order of the second dimension of `h_hat`, and is indexed by `array_index` like the rows of `phi_hat`. `replay` resamples each output column by its own factor and zero-pads the shorter columns to the longest. This is typically the inverse of a resampling operation applied to remove the nominal Doppler frequency offset before channel estimation. `replay` applies it after the time-varying convolution, by resampling the output. `unpack` instead converts it into a linear phase ramp $`(1/f_{\text{resamp}} - 1)\,2\pi f_c t`$, which it reinserts as both a phase and a delay drift, in the same way as `phi_hat`. What the file holds at the instant $`s`$ arrives at $`t = f_{\text{resamp}}\, s`$, or at $`f_{\text{resamp}}\,(s - \hat\varphi(s)/(2\pi f_c))`$ with delay tracking, so the snapshot of `unpack` at $`t`$ takes `h_hat`, `phi_hat` and `theta_hat` at that $`s`$.
 
 ### `meta`
 

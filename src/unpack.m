@@ -23,6 +23,14 @@ function unpacked_channel = unpack(fs, array_index, channel, varargin)
 %     hydrophone; a vector holds one factor per hydrophone in the file and
 %     is indexed by ARRAY_INDEX.
 %
+% The time axis of the output is the clock of the receiver, as in replay.m.
+% What the file holds at the instant s arrives at t = f_resamp * (s -
+% phi_hat(s) / (2*pi*fc)), so the snapshot at t takes h_hat, phi_hat and
+% theta_hat at that s, and its drift is s - t.  A ramp phi_hat(s) =
+% 2*pi*fc*(1 - f)*s therefore unpacks as f_resamp = f does.  Before the
+% first instant of the file arrives and after the last one, the tracked
+% phase and h_hat stay as they are there.
+%
 % Inputs:
 %    fs                  - Desired sampling rate along time axis.
 %    array_index         - Indices of the hydrophone.
@@ -74,6 +82,11 @@ function unpacked_channel = unpack(fs, array_index, channel, varargin)
 %                    before unpacking, as replay.m does.
 %   - Nov.  4, 2026: The buffers default to the room the delay drift needs,
 %                    instead of 0.1 each, and [] asks for that default.
+%   - Dec.  9, 2026: The time axis of the output is the clock of the
+%                    receiver.  phi_hat, theta_hat and h_hat were read at
+%                    the time of the output snapshot, which is their own
+%                    clock only to first order in the Doppler factor, so a
+%                    ramp of phi_hat did not unpack as f_resamp does.
 %
 
 %% Buffers and simple checks
@@ -102,32 +115,47 @@ M = size(h_hat, 2);
 T = size(h_hat, 3);
 
 N_phi = ceil(T * fs_delay / fs_time);
-phase_all = zeros(length(array_index), N_phi);
-phase_drift = zeros(length(array_index), N_phi);
+% Sample n of the trajectory is at (n-1)/fs_delay.
+t_orig = (0:N_phi-1) ./ fs_delay;
 
-% phi_hat is the whole tracked phase (est.m saves its one trajectory as
-% phi_hat with delay tracking and as theta_hat without), so it takes
-% precedence over theta_hat, as in replay.m.
-if isfield(channel, 'phi_hat')
-    phase_all = phase_all + channel.phi_hat(array_index, :);
-    phase_drift = phase_drift + channel.phi_hat(array_index, :);
-elseif isfield(channel, 'theta_hat')
-    phase_all = phase_all + channel.theta_hat(array_index, :);
-end
-
+% One factor per hydrophone in the file, or one for all of them.
+f_resamp = 1;
 if isfield(channel, 'f_resamp')
-    % One factor per hydrophone in the file, or one for all of them.
     f_resamp = channel.f_resamp(:);
     if ~isscalar(f_resamp)
         f_resamp = f_resamp(array_index);
     end
-    % Sample n of the trajectory is at (n-1)/fs_delay, the grid t_orig below
-    % is built on, so the ramp has to start at zero and not at one sample in.
-    f_resamp_phase = (1 ./ f_resamp - 1) * 2 * pi * fc ...
-        * (0:N_phi-1) / fs_delay;
-    phase_all = phase_all + f_resamp_phase;
-    phase_drift = phase_drift + f_resamp_phase;
 end
+
+% phi_hat is the whole tracked phase (est.m saves its one trajectory as
+% phi_hat with delay tracking and as theta_hat without), so it takes
+% precedence over theta_hat, as in replay.m.
+delay_tracking = isfield(channel, 'phi_hat');
+if delay_tracking
+    tracked = channel.phi_hat(array_index, :);
+elseif isfield(channel, 'theta_hat')
+    tracked = channel.theta_hat(array_index, :);
+else
+    tracked = zeros(M, N_phi);
+end
+
+% The tracked phase is on the clock of the file.  What the file holds at
+% t_orig arrives at f_resamp * arrive, so reading the phase at t_orig /
+% f_resamp on the axis arrive puts it on the clock of the receiver.  The
+% phase stays as it is before the first arrival and after the last one.
+if delay_tracking || any(f_resamp ~= 1)
+    for m = 1:M
+        arrive = t_orig - delay_tracking * tracked(m, :) / (2 * pi * fc);
+        at = min(max(t_orig / f_resamp(min(m, end)), arrive(1)), arrive(end));
+        tracked(m, :) = interp1(arrive, tracked(m, :), at, 'pchip');
+    end
+end
+
+% The ramp starts at zero, at the first sample of the trajectory.
+f_resamp_phase = (1 ./ f_resamp - 1) * 2 * pi * fc ...
+    * (0:N_phi-1) / fs_delay;
+phase_all = tracked + f_resamp_phase;
+phase_drift = delay_tracking * tracked + f_resamp_phase;
 
 %% Allocate buffer
 % By default, room for the drift: a tap at delay tau moves to tau - drift, so
@@ -150,12 +178,21 @@ has_drift = isfield(channel, 'phi_hat') || isfield(channel, 'f_resamp');
 
 unpacked_channel = zeros(K, length(array_index), ceil(T*p1/q1));
 
-t_orig = (0:N_phi-1) ./ fs_delay;
-
 for m = 1:length(array_index)
     h_hat_m = squeeze(h_hat(:, m, :));
     h_resampled = resample(h_hat_m, p1, q1, 'Dimension', 2);
     t_new = (0:size(h_resampled, 2)-1) ./ fs_time_desired;
+
+    if has_drift
+        drift_resampled = interp1(t_orig, phase_drift(m, :), t_new, 'pchip', 'extrap');
+        drift = drift_resampled ./ (2 * pi * fc);
+        if numel(t_new) > 1
+            % What the receiver has at t_new, h_hat holds at t_new + drift
+            % on its own clock.  Outside the record the nearest snapshot stays.
+            held = min(max(t_new + drift, 0), t_new(end));
+            h_resampled = interp1(t_new, h_resampled.', held, 'spline').';
+        end
+    end
 
     if has_phase
         phase_resampled = interp1(t_orig, phase_all(m, :), t_new, 'pchip', 'extrap');
@@ -163,8 +200,6 @@ for m = 1:length(array_index)
     end
 
     if has_drift
-        drift_resampled = interp1(t_orig, phase_drift(m, :), t_new, 'pchip', 'extrap');
-        drift = drift_resampled ./ (2 * pi * fc);
         for t = 1:size(h_resampled, 2)
             h_resampled(:, t) = interp1(delays, h_resampled(:, t), ...
                 delays + drift(t), 'spline', 0);
