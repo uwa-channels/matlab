@@ -62,7 +62,8 @@ classdef testReplay < matlab.unittest.TestCase
     %                    phi_hat too.  Added testFResampIsExact.
     %   - Dec. 18, 2026: Added testSignedSpeedAndAcceleration, with the four
     %                    signs of speed and acceleration, with and without
-    %                    f_resamp, 4 s into the record.
+    %                    f_resamp, 4 s into the record.  It covers
+    %                    f_resamp = 0.9999915, below 1, too.
 
     properties (Constant)
         c = 1500;
@@ -1034,9 +1035,10 @@ classdef testReplay < matlab.unittest.TestCase
             % t0 = 4 s into the record, where phi_hat is -427 to +427
             % samples, and the output must hold the whole packet, also
             % when phi_hat is negative and the delay grows.  The factors
-            % are none, 1.0000015 and 1/1.0007.  rat(1.0000015) is
-            % 666668/666667, which resample refuses; the output was
-            % resampled by rat(f) before Dec. 10, 2026.
+            % are none, 1.0000015, 0.9999915 and 1/1.0007.  rat gives
+            % 666668/666667 and 117646/117647 for the two near 1, which
+            % resample refuses; the output was resampled by rat(f) before
+            % Dec. 10, 2026.
 
             fs = 48e3; fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 8; N_time = 140; t0 = 4;
             channel = struct('version', 1.0);
@@ -1054,7 +1056,7 @@ classdef testReplay < matlab.unittest.TestCase
                 v0 = motion(1); a = motion(2);
                 tau = @(s) (v0 * s + a * ((s - t0).^2 - t0^2) / 2) / testCase.c;
                 channel.phi_hat = -2 * pi * fc * tau(t);
-                for f = [1, 1.0000015, 1/1.0007]
+                for f = [1, 1.0000015, 0.9999915, 1/1.0007]
                     bulk = channel;
                     if f ~= 1
                         bulk.f_resamp = f;
