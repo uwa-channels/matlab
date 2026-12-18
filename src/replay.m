@@ -88,6 +88,17 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    factor that changes with time, 1 - phi_hat'/(2*pi*fc),
 %                    and the ramp 2*pi*fc*(1 - f)*t gives the output of
 %                    f_resamp = f.
+%   - Dec. 10, 2026: f_resamp is applied as the ramp of phi_hat that it
+%                    is, 2*pi*fc*(1 - f)*t on the clock of the record, in
+%                    the same step as phi_hat, so the factor is exact.  It
+%                    used to be a resampling of the output by rat(f), which
+%                    is f only to 1e-6: f = 1.00124922 became 801/800, and
+%                    25 s into a record the output was 20 us late, a quarter
+%                    of a cycle at 12 kHz.  f = 1.0000015 became
+%                    666668/666667, which resample refuses, since P*Q must
+%                    be less than 2^31.  A replay from `start` now equals
+%                    a replay from sample 1 preceded by zeros with f_resamp
+%                    too, and every column has the same length.
 %
 
 %% Simple checks
@@ -121,9 +132,30 @@ else
         'replay:invalidStart', 'Start must be an integer from 1 to %d.', last_start);
 end
 
+%% The delay drift as a phase, from phi_hat and f_resamp together
+% What the file holds at the instant s arrives at f_resamp * (s - phi_hat(s)
+% / (2 pi fc)).  A factor f is therefore the ramp 2*pi*fc*(1 - f)*s of
+% phi_hat, and it scales the drift that phi_hat carries.  drift has a row
+% for every hydrophone in the file and a column for every sample of the
+% convolution.
+drift = [];
+if isfield(channel, 'phi_hat') || isfield(channel, 'f_resamp')
+    f_resamp = 1;
+    if isfield(channel, 'f_resamp')
+        f_resamp = channel.f_resamp(:);
+    end
+    phi_hat = 0;
+    if isfield(channel, 'phi_hat')
+        phi_hat = channel.phi_hat(:, start:start+N-1);
+    end
+    drift = 2 * pi * fc * (1 - f_resamp) * (start - 1:start + N - 2) / fs_delay + f_resamp .* phi_hat;
+    % One factor and no phi_hat give one row, for all the hydrophones.
+    drift = repmat(drift, size(channel.h_hat, 2)/size(drift, 1), 1);
+end
+
 %% Room for the delay drift
-% phi_hat is reinserted as it is, so a replay from sample `start` gives what
-% a replay from sample 1 gives when the input is preceded by zeros.  phi_hat
+% The drift is reinserted as it is, so a replay from sample `start` gives what
+% a replay from sample 1 gives when the input is preceded by zeros.  The drift
 % accumulates over the whole record, and late in it the drift advances or
 % delays the signal by up to hundreds of samples, so the output is a window
 % on that result.  It starts `lead` samples before `start` (after it, when
@@ -132,12 +164,12 @@ end
 % largest delay.  lead is a whole number, the same for every hydrophone.
 lead = 0;
 buffer = 0;
-if isfield(channel, 'phi_hat')
+if ~isempty(drift)
     to_samples = fs_delay / (2 * pi * fc);
-    % est reads the recording at t - phi_hat(t)/(2 pi fc), so sample n of the
+    % est reads the recording at t - drift(t)/(2 pi fc), so sample n of the
     % result arrives that much early, and the first and last ones bound it.
-    lead = ceil(max(channel.phi_hat(:, start)) * to_samples);
-    buffer = max(0, floor(lead - min(channel.phi_hat(array_index, start+N-1)) * to_samples));
+    lead = ceil(max(drift(:, 1)) * to_samples);
+    buffer = max(0, floor(lead - min(drift(array_index, end)) * to_samples));
 end
 
 %% Convolution and insert the drift
@@ -163,16 +195,20 @@ for m = 1:M
         conv_out = conv_out + ir(1:N, l) .* baseband(l:l+N-1);
     end
 
-    if isfield(channel, 'phi_hat')
+    if ~isempty(drift)
         % The output starts ceil(lead*q/p) samples of fs before the input,
         % and the carrier it is shifted up with starts there too, so that
-        % much phase comes off.
-        phi_m = channel.phi_hat(array_index(m), :);
-        phase = exp(1j * (phi_m(start:start+N-1) - 2 * pi * fc * ceil(lead * q / p) / fs)).';
-        output(1:N, m) = conv_out .* phase;
+        % much phase comes off.  Without phi_hat, theta_hat adds to the
+        % phase and not to the drift.
+        phi_m = drift(array_index(m), :);
+        phase = phi_m - 2 * pi * fc * ceil(lead * q / p) / fs;
+        if isfield(channel, 'theta_hat') && ~isfield(channel, 'phi_hat')
+            phase = phase + channel.theta_hat(array_index(m), start:start+N-1);
+        end
+        output(1:N, m) = conv_out .* exp(1j * phase).';
         % Insert the drift: put each sample at the instant it arrives and
         % read the uniform grid, which starts lead samples before start.
-        arrive = signal_time(1:N) - phi_m(start:start+N-1) ./ (2 * pi * fc);
+        arrive = signal_time(1:N) - phi_m ./ (2 * pi * fc);
         output(:, m) = interp1(arrive, output(1:N, m), signal_time - lead / fs_delay, 'spline', 0);
     elseif isfield(channel, 'theta_hat')
         phase = exp(1j * channel.theta_hat(array_index(m), start:start+N-1)).';
@@ -191,27 +227,6 @@ z = mod(-lead, p);
 output = resample([zeros(z, M); output], q, p, 'Dimension', 1);
 output = output(floor(z * q / p)+1:end, :);
 output = 2 .* real(output .*exp(2j*pi*fc*(0:size(output, 1) - 1).'/fs));
-
-%% Bulk resampling, one factor per hydrophone
-% f_resamp holds one factor for every hydrophone in the file, or a single
-% factor for all of them.  The factors differ, so the columns come out with
-% different lengths; the shorter ones are zero-padded to the longest.
-if isfield(channel, 'f_resamp')
-    f_resamp = channel.f_resamp(:);
-    if ~isscalar(f_resamp)
-        f_resamp = f_resamp(array_index);
-    end
-    f_resamp = repmat(f_resamp, M / numel(f_resamp), 1);
-    columns = cell(1, M);
-    for m = 1:M
-        [p2, q2] = rat(f_resamp(m));
-        columns{m} = resample(output(:, m), p2, q2);
-    end
-    output = zeros(max(cellfun(@numel, columns)), M);
-    for m = 1:M
-        output(1:numel(columns{m}), m) = columns{m};
-    end
-end
 
 end
 

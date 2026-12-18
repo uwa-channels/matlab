@@ -7,8 +7,10 @@ classdef testReplay < matlab.unittest.TestCase
     %
     %   theta_hat: phase tracking only. h_hat drifts with motion.
     %   phi_hat:   phase + delay tracking. h_hat is static.
-    %   f_resamp:  testVectorFResamp, testVectorFResampSharedCIR and
-    %              testFResampLengthChecked.
+    %   f_resamp:  testVectorFResamp, testVectorFResampSharedCIR,
+    %              testFResampLengthChecked, testFResampIsExact,
+    %              testPhiHatRampEqualsFResamp and
+    %              testSignedSpeedAndAcceleration.
     %
     % Other m-files required: replay.m
     % Subfunctions: place_taps, compensate_doppler, randsamples
@@ -51,6 +53,16 @@ classdef testReplay < matlab.unittest.TestCase
     %                    the two tests of the format equations and
     %                    testRecedingTerminalBurst now expect.  Added
     %                    testPhiHatRampEqualsFResamp.
+    %   - Dec. 10, 2026: f_resamp is a ramp of phi_hat in replay, so the
+    %                    columns of testVectorFResamp and
+    %                    testVectorFResampSharedCIR have one length, and a
+    %                    column is compared with the replay alone from where
+    %                    that one starts.  testPhiHatRampEqualsFResamp takes
+    %                    its reference from resample, with theta_hat and
+    %                    phi_hat too.  Added testFResampIsExact.
+    %   - Dec. 18, 2026: Added testSignedSpeedAndAcceleration, with the four
+    %                    signs of speed and acceleration, with and without
+    %                    f_resamp, 4 s into the record.
 
     properties (Constant)
         c = 1500;
@@ -596,7 +608,7 @@ classdef testReplay < matlab.unittest.TestCase
 
         function testOutputLength(testCase)
             % The output is T + L samples at fs_delay, T the input length at
-            % fs_delay and L the number of taps, plus, with phi_hat, the
+            % fs_delay and L the number of taps, plus, with phi_hat or f_resamp, the
             % whole samples of delay the drift reaches in the output window,
             % counted from the start of that window.  The Python package
             % returns the same length.
@@ -607,7 +619,8 @@ classdef testReplay < matlab.unittest.TestCase
             % samples late here, so the window starts 2 samples late, and
             % the delay at its end is r*(start+T+L) samples, 2 of which the
             % window has already taken.  A shrinking delay needs no room,
-            % and neither do theta_hat and no tracking.
+            % and neither do theta_hat and no tracking.  f_resamp = 1 + r is
+            % the same growing delay.
 
             fs = 96e3; fc = 13e3; fs_delay = 8e3; L = 64; n0 = 1251;
             x = randn(0.5 * fs, 1);
@@ -632,6 +645,11 @@ classdef testReplay < matlab.unittest.TestCase
             channel = rmfield(channel, 'theta_hat');
             testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
                 (T + L) * up, 'no tracking: output length');
+
+            channel.f_resamp = 1 + rate;
+            testCase.verifyEqual(numel(replay(x, fs, 1, channel, n0)), ...
+                (T + L + floor(rate * (n0 + T + L) - 2)) * up, ...
+                'f_resamp, growing delay: output length');
         end
 
         function testDelayAndPhaseBetweenHydrophones(testCase)
@@ -934,14 +952,15 @@ classdef testReplay < matlab.unittest.TestCase
             % reads the recording at t - phi_hat(t)/(2*pi*fc), so at each
             % instant it resamples by 1 - phi_hat'(t)/(2*pi*fc).  The ramp
             % phi_hat = 2*pi*fc*(1 - f)*t is then the constant factor f, and
-            % must give the output of f_resamp = f.
+            % replay applies f_resamp = f as that ramp, so the two outputs
+            % are the same from any start.
             %
-            % A 2 s sweep over 3 kHz goes through three taps, from the start
-            % of the record, where the ramp is zero, at 15 m/s in each
-            % direction.  The two outputs differ by 0.15 %, the spline
-            % against the filter of resample.  With the drift read at the
-            % time of the output sample, as before Dec. 9, 2026, they differ
-            % by 26 % or more.
+            % The reference for f_resamp is the output without it, resampled
+            % by f with resample, alone and after a theta_hat and a phi_hat
+            % that wobble.  A 2 s sweep over 3 kHz goes through three taps,
+            % from the start of the record, at 15 m/s in each direction.
+            % The outputs differ from the reference by 0.15 %, the spline
+            % against the filter of resample.
 
             fs = 48e3; fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 64; N_time = 100;
             channel = struct('version', 1.0);
@@ -951,27 +970,125 @@ classdef testReplay < matlab.unittest.TestCase
             t = (0:N_time/fs_time*fs_delay - 1) / fs_delay;
             s = (0:2*fs-1).' / fs;
             x = cos(2 * pi * ((fc - 1500) * s + 750 * s.^2)) .* hann(2*fs);
+            wobble = 2 * pi * fc * 2e-4 * sin(2 * pi * t / 1.5);
+            with_theta = channel; with_theta.theta_hat = wobble;
+            with_phi = channel; with_phi.phi_hat = wobble;
+            names = {'no tracking', 'theta_hat', 'phi_hat'};
 
             for f = [1.01, 0.99]
+                [p, q] = rat(f);
+                bases = {channel, with_theta, with_phi};
+                for k = 1:3
+                    bulk = bases{k};
+                    bulk.f_resamp = f;
+                    y = replay(x, fs, 1, bulk, 1);
+                    expected = resample(replay(x, fs, 1, bases{k}, 1), p, q);
+                    n = min(numel(y), numel(expected));
+                    testCase.verifyLessThan(norm(y(1:n) - expected(1:n)) / norm(expected), 5e-3, ...
+                        sprintf('f = %g, %s: f_resamp does not resample the output by f.', f, names{k}));
+                end
+
                 bulk = channel;
                 bulk.f_resamp = f;
-                expected = replay(x, fs, 1, bulk, 1);
                 ramp = channel;
                 ramp.phi_hat = 2 * pi * fc * (1 - f) * t;
-                y = replay(x, fs, 1, ramp, 1);
-                n = min(numel(y), numel(expected));
-                testCase.verifyLessThan(norm(y(1:n) - expected(1:n)) / norm(expected), 5e-3, ...
-                    sprintf('f = %g: the ramp of phi_hat does not give the output of f_resamp.', f));
+                for start = [1, 700]
+                    testCase.verifyEqual(replay(x, fs, 1, ramp, start), replay(x, fs, 1, bulk, start), ...
+                        'AbsTol', 1e-9, sprintf(['f = %g, start = %d: the ramp of phi_hat does ', ...
+                        'not give the output of f_resamp.'], f, start));
+                end
+            end
+        end
+
+        function testFResampIsExact(testCase)
+            % f_resamp = f stretches the output by f from the start of the
+            % record: what the file holds at s arrives at f*s.  Through a
+            % single tap the output is then the input read at t/f.  The
+            % factor here is no ratio of small numbers, and the sweep is
+            % 25 s into the record.  rat(f) is 801/800, which the output was
+            % resampled by before Dec. 10, 2026: that put the sweep 20 us
+            % late, a quarter of a cycle of the carrier, and the error was
+            % above 100 %.
+
+            fs = 48e3; fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 8; N_time = 600;
+            channel = struct('version', 1.0);
+            channel.params = struct('fs_delay', fs_delay, 'fs_time', fs_time, 'fc', fc);
+            channel.h_hat = zeros(L, 1, N_time);
+            channel.h_hat(1, 1, :) = 1;
+            channel.f_resamp = 1 + 1 / 800.5;
+            sweep = @(s) (s > 0 & s < 2) .* sin(pi * s / 2).^2 ...
+                .* cos(2 * pi * ((fc - 1500) * s + 750 * s.^2));
+
+            y = replay(sweep((0:28*fs-1).' / fs - 25), fs, 1, channel, 1);
+            expected = sweep((0:numel(y)-1).' / fs / channel.f_resamp - 25);
+            testCase.verifyLessThan(norm(y - expected) / norm(expected), 5e-3, ...
+                'f_resamp does not stretch the output by its exact factor.');
+        end
+
+        function testSignedSpeedAndAcceleration(testCase)
+            % A source moves away from the receiver at v0 + a*(t - t0) m/s,
+            % with v0 = +-10 m/s and a = +-3 m/s^2, so its delay is tau(s)
+            % and what the file holds at s arrives at f*(s + tau(s)) with
+            % f_resamp = f.  Through a single tap the output is then the
+            % input read at the inverse of that instant.  The replay starts
+            % t0 = 4 s into the record, where phi_hat is -427 to +427
+            % samples, and the output must hold the whole packet, also
+            % when phi_hat is negative and the delay grows.  The factors
+            % are none, 1.0000015 and 1/1.0007.  rat(1.0000015) is
+            % 666668/666667, which resample refuses; the output was
+            % resampled by rat(f) before Dec. 10, 2026.
+
+            fs = 48e3; fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 8; N_time = 140; t0 = 4;
+            channel = struct('version', 1.0);
+            channel.params = struct('fs_delay', fs_delay, 'fs_time', fs_time, 'fc', fc);
+            channel.h_hat = zeros(L, 1, N_time);
+            channel.h_hat(1, 1, :) = 1;
+            t = (0:N_time * fs_delay / fs_time - 1) / fs_delay;
+            sweep = @(w) (w > 0 & w < 2) .* sin(pi * w / 2).^2 ...
+                .* cos(2 * pi * ((fc - 1500) * w + 750 * w.^2));
+            x = sweep((0:2*fs-1).' / fs);
+            start = t0 * fs_delay + 1;
+            [p, q] = rat(fs_delay / fs);
+
+            for motion = [10 3; 10 -3; -10 3; -10 -3].'
+                v0 = motion(1); a = motion(2);
+                tau = @(s) (v0 * s + a * ((s - t0).^2 - t0^2) / 2) / testCase.c;
+                channel.phi_hat = -2 * pi * fc * tau(t);
+                for f = [1, 1.0000015, 1/1.0007]
+                    bulk = channel;
+                    if f ~= 1
+                        bulk.f_resamp = f;
+                    end
+                    y = replay(x, fs, 1, bulk, start);
+
+                    % The output starts where the packet arrives, rounded
+                    % up to a whole sample of fs_delay and then of fs.
+                    lead = ceil((t0 - f * (t0 + tau(t0))) * fs_delay);
+                    u = t0 + ((0:numel(y)-1).' - ceil(lead * q / p)) / fs;
+                    % Solve f*(s + tau(s)) = u for w = s - t0.
+                    A = a / (2 * testCase.c); B = 1 + v0 / testCase.c; C = t0 + tau(t0) - u / f;
+                    expected = sweep(-2 * C ./ (B + sqrt(B^2 - 4 * A * C)));
+
+                    label = sprintf('v0 = %+d m/s, a = %+d m/s^2, f = %.10g', v0, a, f);
+                    testCase.verifyLessThan(norm(y - expected) / norm(expected), 5e-3, ...
+                        sprintf('%s: the output is not the input read where it arrives.', label));
+                    testCase.verifyLessThanOrEqual(u(1), f * (t0 + tau(t0)), ...
+                        sprintf('%s: the output starts after the packet arrives.', label));
+                    testCase.verifyGreaterThan(u(end), f * (t0 + 2 + tau(t0 + 2)), ...
+                        sprintf('%s: the output ends before the end of the packet arrives.', label));
+                end
             end
         end
 
         function testVectorFResamp(testCase)
             % f_resamp may hold one factor per hydrophone.  Each column of the
             % output must then equal a replay through that hydrophone alone
-            % with its factor as a scalar, zero-padded to the longest column.
-            % A vector of equal factors must give the same output as the
-            % scalar, and array_index must pick the factors of the
-            % hydrophones it selects, in its order.
+            % with its factor as a scalar.  The output starts where the
+            % hydrophone that leads in the file arrives, so the replay alone
+            % starts a whole number of samples later, and the column is
+            % compared from there.  A vector of equal factors must give the
+            % same output as the scalar, and array_index must pick the
+            % factors of the hydrophones it selects, in its order.
 
             fs = 48e3; start = testCase.start;
             fc = 12e3; fs_delay = 10e3; fs_time = 20; L = 64; N_time = 100;
@@ -995,7 +1112,6 @@ classdef testReplay < matlab.unittest.TestCase
             for index = {1:M, [3, 1]}
                 array_index = index{1};
                 r = replay(x, fs, array_index, channel, start);
-                lengths = zeros(1, numel(array_index));
                 for k = 1:numel(array_index)
                     m = array_index(k);
                     single = channel;
@@ -1003,21 +1119,15 @@ classdef testReplay < matlab.unittest.TestCase
                     single.phi_hat = channel.phi_hat(m, :);
                     single.f_resamp = f_resamp(m);
                     r_m = replay(x, fs, 1, single, start);
-                    lengths(k) = numel(r_m);
-                    n = lengths(k);
-                    err = max(abs(r(1:n, k) - r_m)) / max(abs(r_m));
+                    n = min(numel(r_m), size(r, 1)) - 40;
+                    err = min(arrayfun(@(d) max(abs(r(d+(1:n), k) - r_m(1:n))), 0:40)) ...
+                        / max(abs(r_m));
                     testCase.verifyLessThan(err, 1e-10, sprintf(['Column %d ', ...
                         '(hydrophone %d) of replay(..., %s, ...) differs from ', ...
                         'hydrophone %d replayed alone with f_resamp = %.6f ', ...
                         '(relative err = %.2e).'], k, m, mat2str(array_index), ...
                         m, f_resamp(m), err));
-                    testCase.verifyEqual(r(n+1:end, k), zeros(size(r, 1) - n, 1), ...
-                        sprintf('Column %d is not zero-padded past its end.', k));
                 end
-                testCase.verifyEqual(size(r, 1), max(lengths), ...
-                    'The output is not as long as its longest column.');
-                testCase.verifyGreaterThan(numel(unique(lengths)), 1, ...
-                    'The factors are too close to change the column lengths.');
             end
 
             % Equal factors as a row vector give the scalar result.
@@ -1034,17 +1144,15 @@ classdef testReplay < matlab.unittest.TestCase
         function testVectorFResampSharedCIR(testCase)
             % Three hydrophones share one static CIR and differ only in
             % f_resamp, so any difference between their outputs comes from
-            % f_resamp alone.  replay resamples column m by f_resamp(m), which
-            % stretches it in time by that factor: a column is f_resamp(m)
-            % times as long as without it, and two events D seconds apart
-            % come out f_resamp(m)*D apart.
+            % f_resamp alone.  replay stretches column m in time by
+            % f_resamp(m): two events D seconds apart come out f_resamp(m)*D
+            % apart.
             %
             % The input is two short bursts at fc, D seconds apart.  The test
-            % checks each column's length and burst spacing against the
-            % factor, and the figure shows them: on the left the whole column,
-            % with its end marked and its length labelled; on the right the
-            % second burst, with where it falls without f_resamp (dashed) and
-            % how far f_resamp moves it.
+            % checks each column's burst spacing against the factor, and the
+            % figure shows it: on the left the whole column; on the right the
+            % second burst, with where it falls without f_resamp (dashed), D
+            % after the first, and how far f_resamp moves it.
 
             fs = 48e3; start = testCase.start;
             fc = 12e3; fs_delay = 8e3; fs_time = 20; L = 64; N_time = 100;
@@ -1067,7 +1175,6 @@ classdef testReplay < matlab.unittest.TestCase
             % Without f_resamp, as the reference.
             r0 = replay(x, fs, 1, channel, start);
             q0 = burst_peaks(r0);
-            len0 = numel(r0);
 
             excess = [1e-2; -1e-2; -3e-2];               % 1/f_resamp - 1
             f_resamp = 1 ./ (1 + excess);
@@ -1075,18 +1182,8 @@ classdef testReplay < matlab.unittest.TestCase
             r = replay(x, fs, 1:M, channel, start);
 
             figure('Name', 'vector_f_resamp_replay');
-            lengths = zeros(M, 1);
             for m = 1:M
-                single = channel;
-                single.h_hat = channel.h_hat(:, m, :);
-                single.f_resamp = f_resamp(m);
-                lengths(m) = numel(replay(x, fs, 1, single, start));
-                q = burst_peaks(r(1:lengths(m), m));
-
-                testCase.verifyLessThan(abs(lengths(m) - len0 * f_resamp(m)), 2, ...
-                    sprintf(['Hydrophone %d: the column is %d samples long, ', ...
-                    'not f_resamp * %d = %.1f.'], m, lengths(m), len0, ...
-                    len0 * f_resamp(m)));
+                q = burst_peaks(r(:, m));
                 testCase.verifyLessThan(abs(diff(q) - diff(q0) * f_resamp(m)), 2, ...
                     sprintf(['Hydrophone %d: the bursts are %d samples apart, ', ...
                     'not f_resamp * %d = %.1f.'], m, diff(q), diff(q0), ...
@@ -1096,39 +1193,32 @@ classdef testReplay < matlab.unittest.TestCase
                 env = env / max(env);
                 t = (0:numel(env) - 1).' / fs;
 
-                % Whole column, its end marked and its length labelled.
+                % Whole column.
                 subplot(M, 2, 2*m - 1);
-                plot(t, env); hold on;
-                xline(lengths(m) / fs, 'r-', 'LineWidth', 1.5);
-                xline(len0 / fs, '--', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.5);
+                plot(t, env);
                 xlim([0, size(r, 1) / fs * 1.02]); ylim([0, 1.1]);
                 ylabel('|r|'); grid on;
-                title(sprintf(['Hydrophone %d: f_{resamp} = 1/(1%+.0e), ', ...
-                    'length %d (%d without)'], m, excess(m), lengths(m), len0));
+                title(sprintf('Hydrophone %d: f_{resamp} = 1/(1%+.0e)', m, excess(m)));
                 if m == M, xlabel('Time [s]'); end
 
-                % Second burst, without f_resamp (dashed) and with it.
+                % Second burst, D after the first (dashed) and with f_resamp.
+                at0 = q(1) + diff(q0);
                 subplot(M, 2, 2*m);
                 plot(t * 1e3, env); hold on;
-                xline(q0(2) / fs * 1e3, '--', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.5);
+                xline(at0 / fs * 1e3, '--', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.5);
                 xline(q(2) / fs * 1e3, 'r-');
-                shift = (q(2) - q0(2)) / fs * 1e3;
-                plot([q0(2), q(2)] / fs * 1e3, [1.05, 1.05], 'r-', 'LineWidth', 2);
-                text((q0(2) + q(2)) / 2 / fs * 1e3, 0.85, ...
+                shift = (q(2) - at0) / fs * 1e3;
+                plot([at0, q(2)] / fs * 1e3, [1.05, 1.05], 'r-', 'LineWidth', 2);
+                text((at0 + q(2)) / 2 / fs * 1e3, 0.85, ...
                     sprintf('%+.2f ms', shift), 'Color', 'r', ...
                     'HorizontalAlignment', 'center', 'FontWeight', 'bold');
-                xlim(q0(2) / fs * 1e3 + [-8, 20]); ylim([0, 1.15]);
+                xlim(at0 / fs * 1e3 + [-8, 20]); ylim([0, 1.15]);
                 grid on;
                 title(sprintf('Second burst moves by %+.2f ms', shift));
                 if m == M, xlabel('Time [ms]'); end
             end
             sgtitle(['Same CIR, different f_{resamp}: each column is stretched ', ...
                 'by its own factor (dashed: without f_{resamp})']);
-
-            testCase.verifyEqual(numel(unique(lengths)), M, ...
-                'The columns should all have different lengths.');
-            testCase.verifyEqual(size(r, 1), max(lengths), ...
-                'The output is not as long as its longest column.');
         end
 
         function testFResampLengthChecked(testCase)
