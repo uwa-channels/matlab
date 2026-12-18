@@ -57,7 +57,7 @@ A structure with the following scalar fields:
 
 * If none of the three is present, no Doppler correction is applied.
 * `phi_hat` takes precedence over `theta_hat`: if `phi_hat` is present, it is used and `theta_hat` is ignored; if only `theta_hat` is present, it is used instead.
-* `f_resamp` (see [Optional fields](#optional-fields)) is applied independently of the two phase/delay fields, whether or not either of them is present.
+* `f_resamp` (see [Optional fields](#optional-fields)) applies whether or not either of them is present. `replay` and `unpack` combine it with `phi_hat` into one delay drift. With `theta_hat`, or with neither field, the ramp of `f_resamp` is the whole delay drift, and `theta_hat` changes only the phase.
 
 The estimation scripts save their one tracked phase as `phi_hat` with delay tracking and as `theta_hat` without, so a file normally carries only one of the two; `phi_hat` is the whole phase, which is why it wins.
 
