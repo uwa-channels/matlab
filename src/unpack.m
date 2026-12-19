@@ -57,36 +57,28 @@ function unpacked_channel = unpack(fs, array_index, channel, varargin)
 %
 % Revision history:
 %   - Apr.  1, 2025: Initial release.
-%   - Apr. 20, 2025: Added support for channels without phase tracking;
-%                    accumulated phase contributions from theta_hat and
-%                    f_resamp separately for Watermark compatibility.
+%   - Apr. 20, 2025: theta_hat is optional, for channels without phase
+%                    tracking and for Watermark channels with f_resamp only.
 %   - Feb. 27, 2026: Separated phi_hat (delay + phase) from theta_hat
-%                    (phase only); restructured phase and drift fields.
-%   - Jun. 10, 2026: Removed global normalization; fixed spline
-%                    extrapolation by clamping out-of-range values to zero;
-%                    replaced resample with interp1 (pchip) for phase and
-%                    drift to eliminate FIR edge-effect ripples.
-%   - Sep. 16, 2026: Fixed the origin of the f_resamp phase ramp.  It was
-%                    built on (1:N_phi) while t_orig, the grid it is then
-%                    interpolated from, is (0:N_phi-1)/fs_delay, so the ramp
-%                    started one sample of fs_delay in.  That put a constant
-%                    phase rotation, and through phase_drift a constant delay
-%                    offset, on every unpacked tap.
+%                    (phase only).
+%   - Jun. 10, 2026: Removed the normalization of the output to a peak of 1.
+%                    Taps that the drift moves off the delay axis are zero.
+%                    The phase and the drift are interpolated with pchip, not
+%                    resample, whose FIR filter rippled at the edges.
+%   - Sep. 16, 2026: The f_resamp phase ramp starts at zero.  It started one
+%                    sample of fs_delay in, which put a constant phase and
+%                    delay offset on all unpacked taps.
 %   - Oct. 27, 2026: phi_hat takes precedence over theta_hat when a file
 %                    carries both, as in replay.m; their phases used to add.
-%   - Nov.  3, 2026: f_resamp may be a vector with one factor per
-%                    hydrophone in the file, indexed by array_index; each
-%                    hydrophone gets its own phase ramp and delay drift.
-%                    Added validate_inputs, which checks the channel
-%                    version, fs, array_index, the buffers and f_resamp
-%                    before unpacking, as replay.m does.
+%   - Nov.  3, 2026: f_resamp may hold one factor per hydrophone in the
+%                    file, indexed by array_index.  The inputs are checked as
+%                    in replay.m.
 %   - Nov.  4, 2026: The buffers default to the room the delay drift needs,
 %                    instead of 0.1 each, and [] asks for that default.
 %   - Dec.  9, 2026: The time axis of the output is the clock of the
-%                    receiver.  phi_hat, theta_hat and h_hat were read at
-%                    the time of the output snapshot, which is their own
-%                    clock only to first order in the Doppler factor, so a
-%                    ramp of phi_hat did not unpack as f_resamp does.
+%                    receiver.  h_hat and the phase were read at the time of
+%                    the output snapshot, which is their own clock only to
+%                    first order in the Doppler.
 %
 
 %% Buffers and simple checks

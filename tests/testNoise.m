@@ -42,7 +42,8 @@ classdef testNoise < matlab.unittest.TestCase
     % Revision history:
     %   - Feb. 27, 2026: Initial release.
     %   - Mar.  9, 2026: Unified noise struct. Synthetic beta modeled
-    %                     on real experimental data.
+    %                     on real experimental data.  The tests no longer
+    %                     need the Statistics and Machine Learning Toolbox.
     %   - Oct. 15, 2026: Exact mixing checks: transpose, time direction,
     %                     array_index mapping, SaS scale, resampling.
     %   - Oct. 26, 2026: The synthetic beta gives the channels unequal

@@ -27,14 +27,10 @@ classdef testUnpack < matlab.unittest.TestCase
     %
     % Revision history:
     %   - Feb. 27, 2026: Initial release.
-    %   - Sep. 16, 2026: Added testFResampRampOrigin and testFResampRampRate.
-    %                    The parameterized test above draws pictures and
-    %                    asserts nothing, so the f_resamp cases in it passed
-    %                    while the ramp started one sample late.
-    %   - Nov.  3, 2026: Added testVectorFResamp for one resampling factor
-    %                    per hydrophone, and removed the scalar f_resamp
-    %                    (Watermark) cases from testUnpackFunction.
-    %                    Added testInvalidInputs for validate_inputs.
+    %   - Sep. 16, 2026: Added testFResampRampOrigin and testFResampRampRate,
+    %                    since the parameterized test asserts nothing.
+    %   - Nov.  3, 2026: Added testVectorFResamp and testInvalidInputs, and
+    %                    removed the scalar f_resamp (Watermark) cases.
     %   - Nov.  4, 2026: testVectorFResamp and testInvalidInputs check the
     %                    automatic padding unpack applies without buffers.
     %   - Dec.  9, 2026: Added testPhiHatRampEqualsFResamp, for the time

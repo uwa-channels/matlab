@@ -41,64 +41,35 @@ function output = replay(input, fs, array_index, channel, varargin)
 %                    impulse response interpolation along the time axis.
 %   - Mar.  1, 2026: Fixed start index off-by-one; distinguished phi_hat
 %                    (delay + phase) from theta_hat (phase only).
-%   - May. 30, 2026: Added power scaling to sqrt(M)/sqrt(sum(pwr)).
-%   - Jul.  7, 2026: Removed normalization from replay.m.
-%   - Jul.  8, 2026: Vectorized the time-varying convolution (sum over the
-%                    L filter taps instead of a per-sample dot product).
-%   - Sep. 16, 2026: Fixed a one-sample offset between the impulse response
-%                    and the phase trajectory that multiplies it.  h_hat was
-%                    interpolated onto (start + 0:N-1)/fs_delay while the
-%                    phase came from phi_hat(start : start+N-1), whose samples
-%                    sit at (start-1 : start+N-2)/fs_delay, so every output
-%                    sample carried a phase one sample of fs_delay too early.
-%                    unpack.m already used the correct origin.
-%   - Oct. 27, 2026: The delay drift is reinserted relative to the starting
-%                    sample.  phi_hat accumulates over the whole record, and
-%                    its absolute value, up to hundreds of samples, shifted a
-%                    late replay so far that the end of the signal was cut
-%                    off.  The fixed 20-sample buffer is replaced by one
-%                    sized to the largest delay in the window, so the output
-%                    length matches the Python package.
-%   - Nov.  3, 2026: f_resamp may be a vector with one factor per
-%                    hydrophone in the file, indexed by array_index like the
-%                    rows of phi_hat; a scalar still applies to all of them.
-%                    Each column is resampled by its own factor and the
-%                    shorter ones are zero-padded to the longest.
-%   - Dec.  2, 2026: phi_hat is reinserted as it is, and the output is a
-%                    window on the result that starts a whole number of
-%                    samples from `start`, where the hydrophone that leads
-%                    arrives.  A replay from `start` now equals a replay
-%                    from sample 1 of the input preceded by zeros.  The
-%                    drift used to be taken relative to each hydrophone's
-%                    own value at `start`, which shifted each by a different
-%                    delay and lost the delay and phase between hydrophones.
-%                    The room at the end of the output covers the delay at
-%                    the time the last sample arrives.
-%   - Dec.  6, 2026: The whole convolution must fit in the record: a
-%                    `start` that does not allow it is an error, and a
-%                    random one is drawn from those that do.  The last
-%                    snapshot of h_hat is held through its interval.
+%   - Jul.  7, 2026: Removed the normalization of the output to a fixed
+%                    total power; h_hat sets the output power.  The passband
+%                    output is twice the real part of the baseband one, which
+%                    inverts the conversion of the input to baseband.
+%   - Sep. 16, 2026: h_hat is read at the instant of the phase that
+%                    multiplies it.  It was read one sample of fs_delay late.
+%   - Oct. 27, 2026: phi_hat is taken relative to its value at `start`, so
+%                    a late replay is no longer cut off.  The room at the end
+%                    of the output is sized to the delay drift instead of 20
+%                    samples, so the output length matches the Python package.
+%   - Nov.  3, 2026: f_resamp may hold one factor per hydrophone in the
+%                    file, indexed by array_index.
+%   - Dec.  2, 2026: phi_hat is reinserted as it is, which keeps the delay
+%                    and phase between hydrophones.  The output starts where
+%                    the leading hydrophone arrives, a whole number of
+%                    samples from `start`, so a replay from `start` equals a
+%                    replay from sample 1 of the input preceded by zeros.
+%   - Dec.  6, 2026: A `start` for which the convolution does not fit in
+%                    the record is an error, and a random start is drawn
+%                    from those that fit.  The last snapshot of h_hat is held
+%                    through its interval.
 %   - Dec.  9, 2026: The delay drift is reinserted as the exact inverse of
-%                    est.m, which reads the recording at
-%                    t - phi_hat(t)/(2*pi*fc): each sample is put at the
-%                    instant it arrives, and the uniform grid is read from
-%                    there.  The drift used to be read at the time of the
-%                    output sample, which is that inverse only to first
-%                    order in the Doppler.  phi_hat is now a resampling
-%                    factor that changes with time, 1 - phi_hat'/(2*pi*fc),
-%                    and the ramp 2*pi*fc*(1 - f)*t gives the output of
-%                    f_resamp = f.
-%   - Dec. 10, 2026: f_resamp is applied as the ramp of phi_hat that it
-%                    is, 2*pi*fc*(1 - f)*t on the clock of the record, in
-%                    the same step as phi_hat, so the factor is exact.  It
-%                    used to be a resampling of the output by rat(f), which
-%                    is f only to 1e-6: f = 1.00124922 became 801/800, and
-%                    25 s into a record the output was 20 us late, a quarter
-%                    of a cycle at 12 kHz.  f = 1.0000015 became
-%                    666668/666667, which resample refuses, since P*Q must
-%                    be less than 2^31.  A replay from `start` now equals
-%                    a replay from sample 1 preceded by zeros with f_resamp
-%                    too, and every column has the same length.
+%                    the estimation, which reads the recording at
+%                    t - phi_hat(t)/(2*pi*fc).  It was that inverse only to
+%                    first order in the Doppler.
+%   - Dec. 10, 2026: f_resamp is applied as the ramp 2*pi*fc*(1 - f)*t of
+%                    phi_hat, so the factor is exact and all columns have one
+%                    length.  It used to resample the output by rat(f), which
+%                    is f only to 1e-6 and fails for f = 1.0000015.
 %
 
 %% Simple checks

@@ -26,44 +26,25 @@ classdef testReplay < matlab.unittest.TestCase
     %
     % Revision history:
     %   - Feb. 27, 2026: Initial release.
-    %   - Jul. 10, 2026: Added testReplayPower: channel-isolation and
-    %                    output-power checks for the array_index API.
-    %   - Nov.  3, 2026: Added testVectorFResamp and testFResampLengthChecked
-    %                    for one resampling factor per hydrophone, and
-    %                    testVectorFResampSharedCIR, which draws them.
-    %                    Removed the scalar f_resamp (Watermark) cases.
+    %   - Jun. 10, 2026: Added the f_resamp (Watermark) cases.
+    %   - Jul. 10, 2026: Added testReplayPower for the array_index API.
+    %   - Nov.  3, 2026: Added tests of one f_resamp per hydrophone and
+    %                    removed the scalar f_resamp (Watermark) cases.
     %   - Nov.  9, 2026: testReplayPower normalizes h_hat as the channel
-    %                    files are, to M/N_s with N_s = fs_delay/R samples
-    %                    per symbol, confines its response to the signal
-    %                    band, and checks that a unit-power probe over the
-    %                    full channel length gives output powers summing to
-    %                    M, for N_s = 1 and N_s = 2.
-    %   - Dec.  2, 2026: Added testDelayAndPhaseBetweenHydrophones,
-    %                    testStartEqualsLeadingZeros,
-    %                    testStartEqualsLeadingZerosOnArray and
-    %                    testMatchesTheFormatEquations, the last two at a
-    %                    steady, an accelerating and a varying speed;
-    %                    testOutputLength counts the delay from the start of
-    %                    the output.
+    %                    files are, and checks that the powers sum to M.
+    %   - Dec.  2, 2026: Added tests of the delay and phase between
+    %                    hydrophones, of a late start, and of the equations
+    %                    of the file format.
     %   - Dec.  6, 2026: Added testPhaseFollowsTheFormatEquations,
     %                    testFinalIntervalAndStartBounds and
     %                    testRecedingTerminalBurst.
-    %   - Dec.  9, 2026: The equations of phi_hat put each sample at the
-    %                    instant it arrives, t - phi_hat(t)/(2*pi*fc), which
-    %                    the two tests of the format equations and
-    %                    testRecedingTerminalBurst now expect.  Added
-    %                    testPhiHatRampEqualsFResamp.
-    %   - Dec. 10, 2026: f_resamp is a ramp of phi_hat in replay, so the
-    %                    columns of testVectorFResamp and
-    %                    testVectorFResampSharedCIR have one length, and a
-    %                    column is compared with the replay alone from where
-    %                    that one starts.  testPhiHatRampEqualsFResamp takes
-    %                    its reference from resample, with theta_hat and
-    %                    phi_hat too.  Added testFResampIsExact.
-    %   - Dec. 18, 2026: Added testSignedSpeedAndAcceleration, with the four
-    %                    signs of speed and acceleration, with and without
-    %                    f_resamp, 4 s into the record.  It covers
-    %                    f_resamp = 0.9999915, below 1, too.
+    %   - Dec.  9, 2026: The tests of the file format put each sample at the
+    %                    instant it arrives.  Added testPhiHatRampEqualsFResamp.
+    %   - Dec. 10, 2026: The f_resamp tests expect columns of one length.
+    %                    Added testFResampIsExact.
+    %   - Dec. 18, 2026: Added testSignedSpeedAndAcceleration, for the four
+    %                    signs of speed and acceleration, with f_resamp above
+    %                    and below 1.
 
     properties (Constant)
         c = 1500;

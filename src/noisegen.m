@@ -58,17 +58,18 @@ function w = noisegen(input_size, fs, varargin)
 % License: MIT
 %
 % Revision history:
-%   - Apr. 1, 2025: Initial release.
-%   - Mar. 9, 2026: Unified noise struct (alpha, beta, Fs, R, fc,
+%   - Apr.  1, 2025: Initial release.
+%   - May.  5, 2025: Removed the normalization of the output noise power.
+%                    The pink noise is white noise through an FIR filter of
+%                    -17 dB per decade.
+%   - Mar.  9, 2026: Unified noise struct (alpha, beta, Fs, R, fc,
 %                    rms_power, version). Removed Cholesky (sigma/h)
 %                    path in favor of mixing-coefficient method.
-%   - Jul. 8, 2026: Vectorized generation for speed. Pink noise uses
-%                    fftfilt (FFT overlap-add) across all channels; mixing
-%                    uses conv2 per output channel instead of a per-tap
-%                    slice-copy matmul loop. Output is unchanged.
-%   - Oct. 26, 2026: Removed rms_power from the noise struct description;
-%                    the released files do not carry it and generation never
-%                    read it.
+%   - May. 29, 2026: The pink noise has unit power on each element.
+%                    input_size(2) must equal the length of array_index.
+%   - Jun. 19, 2026: The power of the mixed noise is set by beta alone.  The
+%                    driver has unit (pseudo-)power, and rms_power and the
+%                    band-pass filter are no longer applied.
 %
 
 
